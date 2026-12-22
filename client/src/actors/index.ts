@@ -1,0 +1,306 @@
+import {
+  CanvasTexture, Color, Frustum, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, PlaneGeometry, PointLight,
+  ShaderMaterial, Sphere, Sprite, SpriteMaterial, SRGBColorSpace, Vector3,
+} from 'three';
+import type { Material, Object3D, PerspectiveCamera } from 'three';
+import { LANTERN_OIL_SECONDS, MAX_SEATS } from '../../../shared/constants.ts';
+import type { PlayerView, View } from '../../../shared/protocol.ts';
+import type { CreateActors } from '../contracts.ts';
+import { flame, haloTexture, hands } from './lantern.ts';
+import { puppet } from './pose.ts';
+
+// All per-figure geometries and materials are local to one tree; the halo texture is shared.
+function disposeTree(root: Object3D): void {
+  const materials = new Set<Material>();
+  const geometries = new Set<Mesh['geometry']>();
+  root.traverse(obj => {
+    if (obj instanceof Mesh) geometries.add(obj.geometry);
+    if (obj instanceof Mesh || obj instanceof Sprite) materials.add(obj.material);
+  });
+  for (const material of materials) material.dispose();
+  for (const geometry of geometries) geometry.dispose();
+  root.removeFromParent();
+}
+
+function label(name: string) {
+  const canvas = document.createElement('canvas');
+  canvas.height = 72;
+  const ctx = canvas.getContext('2d')!;
+  ctx.font = '550 42px system-ui, sans-serif';
+  canvas.width = Math.ceil(ctx.measureText(name).width) + 32;
+  ctx.font = '550 42px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 7;
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = '#09191b';
+  ctx.strokeText(name, canvas.width / 2, 36);
+  ctx.fillStyle = '#f4e4c5';
+  ctx.fillText(name, canvas.width / 2, 36);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  const sprite = new Sprite(new SpriteMaterial({ map: texture, depthWrite: false, fog: false }));
+  return { sprite, texture, aspect: canvas.width / canvas.height };
+}
+
+/** A wave goes over the eyes as the last flame gutters; no wound or body. */
+function waterVeil() {
+  const age = { value: 0 };
+  const material = new ShaderMaterial({
+    uniforms: { age }, transparent: true, depthWrite: false, depthTest: false,
+    vertexShader: `varying vec2 st;
+      void main() { st = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
+    fragmentShader: `varying vec2 st;
+      uniform float age;
+      void main() {
+        float x = st.x * 13.;
+        float wave = .04*sin(x+age*6.) + .012*sin(x*2.2-age*8.);
+        float depth = smoothstep(.0,.57,age)*1.2 - .08 + wave - st.y;
+        float rim = exp(-105.*abs(depth));
+        vec3 water = vec3(.003,.015,.018) + vec3(.09,.24,.21)*rim;
+        gl_FragColor = vec4(water, smoothstep(-.02,.04,depth)*.97*(1.-smoothstep(.68,1.75,age)));
+        #include <colorspace_fragment>
+      }`,
+  });
+  const sheet = new Mesh(new PlaneGeometry(2, 2), material);
+  sheet.frustumCulled = false;
+  sheet.visible = false;
+  sheet.renderOrder = 100;
+  return { sheet, age };
+}
+
+class Person {
+  readonly root = new Group();
+  readonly model;
+  readonly wisp;
+  readonly tag;
+  fade = 0;
+
+  constructor(readonly seat: number, readonly name: string, halo: CanvasTexture) {
+    this.model = puppet(seat);
+    this.wisp = flame(halo, true);
+    this.tag = label(name);
+    this.root.add(this.model.root, this.wisp.root, this.tag.sprite);
+  }
+}
+
+export const createActors: CreateActors = (game, scene, camera) => {
+  const halo = haloTexture();
+  const people = new Map<string, Person>();
+  const first = hands(halo);
+  const veil = waterVeil();
+  camera.add(first.rig, first.free, veil.sheet);
+  const handLight = new PointLight(0xffb559, 0, 5.2);
+  const near = [new PointLight(0xffbc60, 0, 5), new PointLight(0xffbc60, 0, 5)];
+  const contacts = new InstancedMesh(new PlaneGeometry(1.76, 1.45).rotateX(-Math.PI / 2), new MeshBasicMaterial({
+    map: halo, color: 0x090704, transparent: true, opacity: 1.45, depthWrite: false,
+  }), MAX_SEATS);
+  contacts.frustumCulled = false;
+  const contact = new Matrix4();
+  scene.add(handLight, ...near, contacts);
+  const flameColor = new Color(0xffb559);
+  const coldColor = new Color(0x78cdda);
+  const delta = new Vector3();
+  const prior = new Vector3();
+  const forward = new Vector3();
+  const clip = new Matrix4();
+  const frustum = new Frustum();
+  const bounds = new Sphere(new Vector3(), 1.4);
+  let frameParity = 0;
+  const lastForward = new Vector3();
+  let firstNear: Person | null;
+  let secondNear: Person | null;
+  let lastView: View | null = null;
+  let time = 0;
+  let stride = 0;
+  let sway = 0;
+  let tilt = 0;
+  let work = 0;
+  let gutter = 0;
+  const unsubscribe = game.onMessage(msg => {
+    if (msg.t === 'event' && msg.event.kind === 'snuffed-you') {
+      veil.sheet.visible = true;
+      veil.age.value = 0;
+      gutter = 0.5;
+    }
+  });
+
+  function drop(id: string, actor: Person): void {
+    actor.tag.texture.dispose();
+    disposeTree(actor.root);
+    people.delete(id);
+  }
+
+  function record(view: View, at: number): void {
+    for (const [id, actor] of people) {
+      const p = view.players.find(player => player.id === id);
+      if (!p || p.seat !== actor.seat || p.name !== actor.name || id === view.self.id) drop(id, actor);
+    }
+    for (const p of view.players) {
+      if (p.id === view.self.id) continue;
+      let actor = people.get(p.id);
+      if (!actor && p.pos) {
+        actor = new Person(p.seat, p.name, halo);
+        people.set(p.id, actor);
+        scene.add(actor.root);
+      }
+      actor?.model.record(p, view, at);
+    }
+    lastView = view;
+  }
+
+  function updateHands(dt: number, view: View, self: PlayerView | undefined): void {
+    const wisp = view.self.status !== 'living';
+    const roaming = view.phase === 'day' || view.phase === 'night';
+    const reduced = game.settings.reducedFlicker;
+    if (veil.sheet.visible) {
+      veil.age.value += dt;
+      if (veil.age.value > 1.75) veil.sheet.visible = false;
+    }
+    gutter = Math.max(0, gutter - dt);
+    first.rig.visible = roaming && (!wisp || gutter > 0);
+    first.free.visible = roaming && !wisp;
+    const lit = view.phase === 'night' && self?.lantern === true && view.self.oil > 0 && !wisp;
+    handLight.visible = view.phase === 'night' || (roaming && wisp);
+    handLight.intensity = 0;
+    if (roaming && wisp && gutter === 0) {
+      handLight.position.copy(camera.position);
+      handLight.color.copy(coldColor);
+      handLight.intensity = 2.1;
+    }
+    if (!first.rig.visible) return;
+    const distance = Math.min(0.32, camera.position.distanceTo(prior));
+    prior.copy(camera.position);
+    stride += distance * 3.7;
+    sway = Math.min(1, sway * Math.exp(-dt * 9) + distance * 4);
+    tilt += (Math.min(0.15, Math.max(-0.15, forward.x * lastForward.z - forward.z * lastForward.x)) * 1.2 - tilt) * (1 - Math.exp(-dt * 13));
+    lastForward.copy(forward);
+    work += (Number(self?.working === true) - work) * (1 - Math.exp(-dt * 9));
+    const bob = game.settings.headBob ? sway : 0;
+    const perspective = camera as PerspectiveCamera;
+    const f = Math.tan(perspective.fov * Math.PI / 360) / 0.727;
+    const aspect = Math.min(1.25, perspective.aspect / 1.55);
+    // A near-field view model keeps the metalwork clear of walls at collision distance.
+    const scale = f * 0.36;
+    first.rig.scale.setScalar(scale);
+    first.free.scale.setScalar(scale);
+    first.rig.position.set((0.46 * aspect + tilt * 0.21 + bob * 0.013 * Math.cos(stride)) * scale,
+      (-0.425 + bob * 0.011 * Math.sin(2 * stride) + Math.sin(time * 1.9) * 0.004 - work * 0.048) * scale, -0.269);
+    first.rig.rotation.z = tilt + bob * 0.034 * Math.sin(stride) + 0.009 * Math.sin(time * 2.2);
+    first.free.position.set((-0.415 * aspect + work * 0.2) * scale,
+      (-0.42 + bob * Math.sin(stride) * 0.022 + work * (0.121 + 0.036 * Math.sin(time * 6.8))) * scale, -0.193 - work * 0.043);
+    first.free.rotation.set(-0.16 + work * 0.17, -0.19, -0.28);
+    const pulse = first.light.update(time, lit || gutter > 0, view.self.oil / LANTERN_OIL_SECONDS, reduced, view.phase === 'night');
+    if (lit || gutter > 0) {
+      const strength = gutter > 0 ? gutter * 2 * (reduced ? 1 : 0.7 + 0.3 * Math.sin(time * 29)) : 1;
+      handLight.color.copy(flameColor);
+      handLight.intensity = 3.9 * pulse * strength;
+      handLight.position.set(0.09, -0.06, -0.18);
+      camera.localToWorld(handLight.position);
+    }
+  }
+
+  return {
+    update(dt, view) {
+      time += dt;
+      const at = performance.now();
+      if (view !== lastView) record(view, at);
+      camera.getWorldDirection(forward);
+      frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+      frameParity ^= 1;
+      let a = Infinity;
+      let b = Infinity;
+      firstNear = secondNear = null;
+      contacts.count = 0;
+      const castLight = game.settings.quality !== 'low';
+      let self: PlayerView | undefined;
+      for (const p of view.players) {
+        if (p.id === view.self.id) {
+          self = p;
+          continue;
+        }
+        const actor = people.get(p.id);
+        if (!actor) continue;
+        const { model, tag, wisp } = actor;
+        actor.fade = Math.max(0, Math.min(1, actor.fade + dt * (p.pos ? 7 : -6)));
+        model.sample(at);
+        const pos = model.root.position;
+        bounds.center.set(pos.x, 1.18, pos.z);
+        actor.root.visible = actor.fade > 0 && frustum.intersectsSphere(bounds);
+        if (!actor.root.visible) continue;
+        const spirit = p.status !== 'living';
+        model.root.visible = !spirit;
+        if (!spirit) model.animate(p, time, dt, bounds.center.distanceToSquared(camera.position) > 144, p.seat % 2 === frameParity);
+        model.material.opacity = actor.fade;
+        if (model.material.transparent !== (actor.fade < 1)) {
+          model.material.transparent = actor.fade < 1;
+          model.material.needsUpdate = true;
+        }
+        if (!spirit) {
+          contact.makeScale(actor.fade, 1, actor.fade).setPosition(pos.x, 0.019, pos.z);
+          contacts.setMatrixAt(contacts.count++, contact);
+        }
+        wisp.root.visible = spirit;
+        if (spirit) {
+          wisp.root.position.set(pos.x, 1.96 + Math.sin(time * 2 + p.seat) * 0.115, pos.z);
+          wisp.root.scale.set(2.8, 3.6 + Math.sin(time * 4 + p.seat) * 0.48, 2.8);
+          wisp.tongue.rotation.z = 0.21 * Math.sin(time * 2.1 + p.seat);
+          wisp.glow.material.opacity = 0.81 * actor.fade;
+        }
+        tag.sprite.position.copy(pos);
+        tag.sprite.position.y = spirit ? 2.67 : 1.73 * model.height + (view.phase === 'moot' ? 0.22 : 0.53);
+        delta.subVectors(tag.sprite.position, camera.position);
+        const distance = delta.length();
+        tag.sprite.visible = distance < 8 && delta.dot(forward) > 0 && view.phase !== 'lobby';
+        if (tag.sprite.visible) {
+          const size = (0.079 + 0.026 * distance) * game.settings.textScale;
+          tag.sprite.scale.set(tag.aspect * size, size, 1);
+          tag.sprite.material.opacity = actor.fade * Math.min(1, (8 - distance) * 1.6);
+        }
+        model.spill.w = 0;
+        if (!model.lamp.visible || spirit) continue;
+        delta.set(0, 0.19, 0).applyMatrix4(model.lamp.matrixWorld);
+        model.root.localToWorld(delta);
+        model.spill.set(delta.x, delta.y, delta.z, 1.15);
+        if (!castLight || distance > 16) continue;
+        if (distance < a) {
+          b = a;
+          secondNear = firstNear;
+          a = distance;
+          firstNear = actor;
+        } else if (distance < b) {
+          b = distance;
+          secondNear = actor;
+        }
+      }
+      for (let i = 0; i < near.length; i++) {
+        const light = near[i]!;
+        light.visible = castLight;
+        if (!castLight) continue;
+        const holder = i === 0 ? firstNear : secondNear;
+        light.intensity = holder ? 3.6 * holder.fade : 0;
+        if (holder) {
+          const spill = holder.model.spill;
+          light.position.set(spill.x, spill.y, spill.z);
+          spill.w = 0;
+        }
+      }
+      if (contacts.count) contacts.instanceMatrix.needsUpdate = true;
+      updateHands(dt, view, self);
+    },
+    dispose() {
+      unsubscribe();
+      for (const [id, actor] of people) drop(id, actor);
+      for (const light of [...near, handLight]) {
+        light.removeFromParent();
+        light.dispose();
+      }
+      contacts.dispose();
+      disposeTree(contacts);
+      disposeTree(first.rig);
+      disposeTree(first.free);
+      disposeTree(veil.sheet);
+      halo.dispose();
+    },
+  };
+};
