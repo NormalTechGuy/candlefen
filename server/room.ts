@@ -1,5 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
-import { INPUT_DT, MIN_SEATS, REJOIN_GRACE_SECONDS } from '../shared/constants.ts';
+import { INPUT_DT, MAX_SEATS, MIN_SEATS, REJOIN_GRACE_SECONDS } from '../shared/constants.ts';
 import type { ClientMsg, MoveInput, ServerMsg } from '../shared/protocol.ts';
 import { act, createRound } from '../shared/rules.ts';
 import type { Round } from '../shared/rules.ts';
@@ -87,11 +87,12 @@ class Room implements BotTable {
         peer.send({ t: 'error', code: 'in-progress', text: 'The round has already begun.' });
         return;
       }
-      if (this.roster.length >= this.seats) {
+      if (this.roster.length >= MAX_SEATS) {
         peer.send({ t: 'error', code: 'room-full', text: 'All the seats are taken.' });
         return;
       }
       member = this.add(msg.name.trim(), now, false);
+      this.seats = Math.max(this.seats, this.roster.length);
     } else if (member.peer) {
       // A page reload can beat the previous socket's close event.
       member.peer.member = null;

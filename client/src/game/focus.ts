@@ -50,17 +50,22 @@ export function chooseFocus(view: View, eye: Eye, yaw: number, pitch: number): F
     }
     return focus;
   }
-  const task = self.errand;
-  if (phase === 'day' && task && !task.done) {
-    const p = PLACES.find(place => place.id === task.place)?.station;
-    if (p && aim(p.x, p.z, 0.45, 1.6, 0.65)) focus = { kind: 'errand' };
-  }
   if (phase === 'night' && self.canSnuff && !self.snuffUsed) {
     const target = view.players.find(p => p.id === self.canSnuff)?.pos;
     if (target && aim(target.x, target.z, 0.3, 1.78, 0.3, SNUFF_REACH)) focus = { kind: 'snuff', target: self.canSnuff };
   }
   for (const trace of view.traces) {
     if (aim(trace.x, trace.z, 0, 0.25, 0.45)) focus = { kind: 'trace', id: trace.id };
+  }
+  // Work only has to be in reach; anything the player is looking at comes first.
+  const task = self.errand;
+  if (!focus && phase === 'day' && task && !task.done) {
+    const p = PLACES.find(place => place.id === task.place)?.station;
+    if (p) {
+      const dx = p.x - eye.x;
+      const dz = p.z - eye.z;
+      if (Math.hypot(dx, dz) <= INTERACT_REACH && !blocked(eye, dx, dz)) focus = { kind: 'errand' };
+    }
   }
   return focus;
 }

@@ -61,12 +61,12 @@ test('rejoining discards old pending steps and restarts sequence at the server a
   expect(sim.current.z).toBe(4);
 });
 
-test('looking down selects the trace instead of a nearby errand; turning away loses both', () => {
+test('looking down selects the trace; otherwise an errand in reach keeps focus whichever way one faces', () => {
   const view = day();
   view.traces = [{ ...station, id: 'scale', residue: 'eel-scale', heading: 0 }];
   expect(chooseFocus(view, eye, 0, 0)).toEqual({ kind: 'errand' });
   expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'trace', id: 'scale' });
-  expect(chooseFocus(view, eye, Math.PI, -0.4)).toBeNull();
+  expect(chooseFocus(view, eye, Math.PI, -0.4)).toEqual({ kind: 'errand' });
   expect(chooseFocus(view, { ...eye, z: eye.z + 0.6 }, 0, -0.4)).toBeNull();
   view.phase = 'moot';
   expect(chooseFocus(view, eye, 0, -0.83)).toBeNull();
@@ -142,15 +142,24 @@ test('blur releases a held errand, rebound movement and run even if no keyup arr
   controller.dispose();
 });
 
-test('turning away ends an errand once, without resuming it while a key is still held', () => {
+test('an errand survives looking away, ends once out of reach, and does not resume while the key is held', () => {
   const { messages, view, controller, target, press } = controls();
+  const errands = () => messages.filter(m => m.t === 'errand').map(m => m.active);
+  const steps = (count: number) => { for (let i = 0; i < count; i++) controller.update(INPUT_DT, view); };
   press('KeyE');
   target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 1500, movementY: 0 }));
-  controller.update(INPUT_DT, view);
+  steps(1);
+  expect(errands()).toEqual([true]);
   target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: -1500, movementY: 0 }));
-  controller.update(INPUT_DT, view);
+  press('KeyS');
+  steps(15);
+  target.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyS' }));
+  expect(errands()).toEqual([true, false]);
+  press('ArrowUp');
+  steps(15);
+  expect(controller.focus).toEqual({ kind: 'errand' });
   target.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyE' }));
-  expect(messages).toEqual([{ t: 'errand', active: true }, { t: 'errand', active: false }]);
+  expect(errands()).toEqual([true, false]);
   controller.dispose();
 });
 

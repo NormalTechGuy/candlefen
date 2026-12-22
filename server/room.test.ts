@@ -64,9 +64,13 @@ test('only an empty code creates; lobby seat count, capacity and host actions ar
   other.send({ t: 'seats', count: 10 });
   other.send({ t: 'start' });
   expect(other.messages().slice(-2)).toMatchObject([{ code: 'not-allowed' }, { code: 'not-allowed' }]);
-  for (let i = 0; i < 3; i++) new Client(rooms, code);
-  expect(new Client(rooms, code).messages()).toMatchObject([{ code: 'room-full' }]);
-  host.send({ t: 'seats', count: 7 });
+  // Friends past the chosen count get a seat; only the tenth is the last.
+  for (let i = 0; i < 4; i++) new Client(rooms, code);
+  expect(host.view.seats).toBe(6);
+  const packed = new Client(rooms).welcome.room;
+  for (let i = 0; i < 9; i++) expect(new Client(rooms, packed).welcome.room).toBe(packed);
+  expect(new Client(rooms, packed).messages()).toMatchObject([{ code: 'room-full' }]);
+  host.send({ t: 'seats', count: 8 });
   host.send({ t: 'start' });
   rooms.tick(0);
   expect(host.view.players.filter(p => p.bot)).toHaveLength(2);

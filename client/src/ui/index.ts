@@ -15,7 +15,7 @@ import './style.css';
 type Dialog = 'settings' | 'menu' | 'chat' | 'enter' | 'refused' | null;
 const errors = {
   'no-room': 'No room with that code. Check with the host and try again.',
-  'room-full': 'All seats are taken. Ask the host to make room.',
+  'room-full': 'All ten seats are taken.',
   'in-progress': 'This round has begun. Join again when it ends.',
   'bad-message': 'The village couldn’t read that. Check your entry and try again.',
   'not-allowed': 'You can’t do that right now.',
@@ -161,6 +161,7 @@ export const createUi: CreateUi = (game, root) => {
       game.setInterfaceOpen(open);
     }
     const blocking = lost || Boolean(dialog && dialog !== 'chat');
+    const returning = dialog === 'enter' || dialog === 'refused';
     stage.inert = Boolean(dialog) || lost;
     ballot.panel.inert = Boolean(dialog) || lost;
     veil.hidden = !blocking;
@@ -172,7 +173,7 @@ export const createUi: CreateUi = (game, root) => {
     notice.hidden = !playing || !role.hidden || vote || lost || dialog === 'menu' || dialog === 'settings';
     guide.hidden = !playing || !role.hidden || Boolean(dialog) || lost;
     guide.classList.toggle('at-moot', vote);
-    conversation.box.hidden = !view || blocking || !role.hidden;
+    conversation.box.hidden = !view || lost || (blocking && !returning) || !role.hidden;
     if (view) {
       conversation.update(view, dialog === 'chat', vote);
       if (playing) display.update(view, open, vote);
@@ -337,7 +338,9 @@ export const createUi: CreateUi = (game, root) => {
         }
       };
     } else if (dialog === 'enter' || dialog === 'refused') {
-      if (code === 'Enter' || code === 'Space') action = resume;
+      // A movement key is a user gesture too, so walking on also recaptures the pointer.
+      if (code === 'Enter' || code === 'Space' ||
+        code === keys.forward || code === keys.back || code === keys.left || code === keys.right) action = resume;
     } else if (!dialog && view) {
       if (code === keys.chat) action = () => open('chat');
       else if (view.phase === 'moot' && code === keys.interact) action = toggleMoot;
