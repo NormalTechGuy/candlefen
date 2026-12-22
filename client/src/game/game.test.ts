@@ -1,0 +1,185 @@
+import { PerspectiveCamera } from 'three';
+import { expect, test } from 'vitest';
+import { INPUT_DT, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
+import { LAMPS, PLACES } from '../../../shared/layout.ts';
+import type { ClientMsg, View } from '../../../shared/protocol.ts';
+import { Controller } from './controller.ts';
+import { chooseFocus } from './focus.ts';
+import { Prediction } from './prediction.ts';
+import { validateSettings } from './settings.ts';
+
+const station = PLACES.find(p => p.id === 'chandlery')!.station!;
+const eye = { x: station.x, y: 1.62, z: station.z + 1.5 };
+function day(): View {
+  return {
+    t: 'view', tick: 1, phase: 'day', day: 1, remaining: 20, seats: 5, host: 'p', wax: 0, waxGoal: 12,
+    self: {
+      id: 'p', x: eye.x, z: eye.z, ackSeq: 0, side: 'fen', status: 'living', oil: 40, residue: [],
+      errand: { place: 'chandlery', progress: 0, done: false }, evidence: [],
+      canSnuff: null, snuffUsed: false, flickerUsed: false,
+    },
+    players: [{ id: 'p', seat: 0, name: 'Alder', status: 'living', connected: true, working: false,
+      bot: false, lantern: false, pos: { x: eye.x, z: eye.z, yaw: 0, moving: false } }],
+    traces: [], litLamps: [], shown: [], ballots: {}, outcome: null,
+  };
+}
+
+test('fixed steps interpolate between the last two simulation states', () => {
+  const sim = new Prediction();
+  sim.reset({ x: 0, z: 0, ackSeq: 0 }, false);
+  sim.step(1, 0, 0, false);
+  expect(sim.render(0.25, INPUT_DT).z).toBeCloseTo(-WALK_SPEED * INPUT_DT / 4);
+  expect(sim.current.z).toBeCloseTo(-WALK_SPEED * INPUT_DT);
+});
+
+test('a skipped ack replays only newer inputs; duplicate and late acks never double a step', () => {
+  const sim = new Prediction();
+  sim.reset({ x: 0, z: 0, ackSeq: 10 }, false);
+  sim.step(1, 0, 0, false);
+  sim.step(1, 0, 0, true);
+  sim.step(0, 1, 0, true);
+  const afterDrop = { x: 0, z: -0.1, ackSeq: 12 };
+  sim.reconcile(afterDrop);
+  sim.reconcile(afterDrop);
+  sim.reconcile({ x: 3, z: -0.05, ackSeq: 11 });
+  expect(sim.current.x).toBeCloseTo(RUN_SPEED * INPUT_DT);
+  expect(sim.current.z).toBeCloseTo(-0.1);
+  sim.reconcile({ x: 0, z: -0.1, ackSeq: 13 });
+  expect(sim.current.x).toBe(0);
+  expect(sim.render(1, INPUT_DT).x).toBeGreaterThan(0);
+  expect(sim.render(1, 0.6).x).toBeCloseTo(0, 4);
+});
+
+test('rejoining discards old pending steps and restarts sequence at the server ack', () => {
+  const sim = new Prediction();
+  sim.reset({ x: 1, z: 0, ackSeq: 77 }, false);
+  sim.step(1, 1, 0, true);
+  sim.reset({ x: 6.48, z: 4, ackSeq: 65 }, true, true);
+  expect(sim.step(0, 1, 0, false).seq).toBe(66);
+  sim.reconcile({ x: 6.48, z: 4, ackSeq: 65 });
+  expect(sim.current.x).toBeGreaterThan(6.5);
+  expect(sim.current.z).toBe(4);
+});
+
+test('looking down selects the trace instead of a nearby errand; turning away loses both', () => {
+  const view = day();
+  view.traces = [{ ...station, id: 'scale', residue: 'eel-scale', heading: 0 }];
+  expect(chooseFocus(view, eye, 0, 0)).toEqual({ kind: 'errand' });
+  expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'trace', id: 'scale' });
+  expect(chooseFocus(view, eye, Math.PI, -0.4)).toBeNull();
+  expect(chooseFocus(view, { ...eye, z: eye.z + 0.6 }, 0, -0.4)).toBeNull();
+  view.phase = 'moot';
+  expect(chooseFocus(view, eye, 0, -0.83)).toBeNull();
+});
+
+test('only the server-selected vulnerable player can be snuffed and not through a wall', () => {
+  const view = day();
+  view.phase = 'night';
+  view.self.side = 'hollow';
+  const pos = { x: 3, z: 5.4, yaw: 0, moving: false };
+  view.players.push({ ...view.players[0]!, id: 'b', pos });
+  const here = { x: 3, y: 1.6, z: 6.3 };
+  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  view.self.canSnuff = 'b';
+  expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'snuff', target: 'b' });
+  pos.z = 4.65;
+  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  pos.z = 7.6;
+  expect(chooseFocus(view, here, Math.PI, 0)).toBeNull();
+});
+
+test('wisps focus only lit lamps and cannot flicker twice', () => {
+  const view = day();
+  const lamp = LAMPS[0]!;
+  view.phase = 'night';
+  view.self.status = 'snuffed';
+  const here = { x: lamp.x, y: 2.2, z: lamp.z + 1 };
+  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  view.litLamps = [lamp.id];
+  expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'lamp', id: lamp.id });
+  view.self.flickerUsed = true;
+  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+});
+
+test('settings clamp finite numbers, reject malformed fields and preserve valid swaps', () => {
+  const saved = validateSettings({ quality: 'low', master: 0.4, keys: { role: 'KeyE', interact: 'KeyR' } });
+  const result = validateSettings({
+    quality: 'max', master: NaN, voice: -1, fov: 120, textScale: 0.25, sensitivity: 200,
+    microphone: 'false', captions: false, keys: { forward: 'KeyR' },
+  }, saved);
+  expect(result).toMatchObject({ quality: 'low', master: 0.4, voice: 0, fov: 95, textScale: 1,
+    sensitivity: 3, microphone: false, captions: false, keys: { forward: 'KeyW', interact: 'KeyR', role: 'KeyE' } });
+  expect(validateSettings({ keys: { forward: 'w' } }, saved).keys.forward).toBe('KeyW');
+});
+
+function controls() {
+  const target = new EventTarget();
+  const view = day();
+  const settings = validateSettings({ keys: { forward: 'ArrowUp' } });
+  const messages: ClientMsg[] = [];
+  const game = { view, settings, pointerLocked: true, send: (msg: ClientMsg) => messages.push(msg) };
+  const camera = new PerspectiveCamera();
+  const controller = new Controller(game, camera, target as Window);
+  controller.accept(view, null);
+  controller.setOpen(false);
+  controller.update(0, view);
+  const press = (code: string) => target.dispatchEvent(Object.assign(new Event('keydown'), { code }));
+  return { messages, view, controller, target, press, camera };
+}
+
+test('blur releases a held errand, rebound movement and run even if no keyup arrives', () => {
+  const { messages, view, controller, target, press } = controls();
+  press('KeyE');
+  press('ShiftLeft');
+  press('ArrowUp');
+  controller.update(INPUT_DT * 3, view);
+  target.dispatchEvent(new Event('blur'));
+  controller.update(INPUT_DT * 3, view);
+  expect(messages.filter(m => m.t === 'errand').map(m => m.active)).toEqual([true, false]);
+  const movement = messages.filter(m => m.t === 'move');
+  expect(movement[0]?.inputs[0]).toMatchObject({ forward: 1, run: true });
+  expect(movement[1]?.inputs[0]).toMatchObject({ forward: 0, run: false });
+  controller.dispose();
+});
+
+test('turning away ends an errand once, without resuming it while a key is still held', () => {
+  const { messages, view, controller, target, press } = controls();
+  press('KeyE');
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 1500, movementY: 0 }));
+  controller.update(INPUT_DT, view);
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: -1500, movementY: 0 }));
+  controller.update(INPUT_DT, view);
+  target.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyE' }));
+  expect(messages).toEqual([{ t: 'errand', active: true }, { t: 'errand', active: false }]);
+  controller.dispose();
+});
+
+test('lantern and trace commands fire on press rather than repeating while held', () => {
+  const { messages, view, controller, target, press } = controls();
+  view.phase = 'night';
+  view.traces = [{ ...station, id: 'scale', residue: 'eel-scale', heading: 0 }];
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 0, movementY: 410 }));
+  controller.update(INPUT_DT, view);
+  press('KeyF');
+  press('KeyF');
+  press('KeyE');
+  press('KeyE');
+  expect(messages).toEqual([{ t: 'lantern', on: true }, { t: 'take-trace', id: 'scale' }]);
+  controller.dispose();
+});
+
+test('moot suppresses movement and interaction but permits looking around', () => {
+  const { messages, view, controller, target, press, camera } = controls();
+  const moot = { ...view, phase: 'moot' } as const;
+  controller.accept(moot, view);
+  view.phase = 'moot';
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 120, movementY: 60 }));
+  press('ArrowUp');
+  press('KeyE');
+  controller.update(0.08, moot);
+  expect(messages).toEqual([]);
+  expect(controller.focus).toBeNull();
+  expect(camera.position.z).toBe(eye.z);
+  expect(camera.rotation.y).toBeLessThan(0);
+  controller.dispose();
+});
