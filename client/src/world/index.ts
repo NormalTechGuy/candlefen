@@ -1,0 +1,312 @@
+import {
+  AdditiveBlending, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Float32BufferAttribute, Group,
+  HemisphereLight, InstancedMesh, MathUtils, Mesh, MeshBasicMaterial, MeshPhongMaterial, PCFShadowMap,
+  PointLight, Points, ShaderMaterial, Vector2, Vector3,
+} from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { LAMP_RADIUS, MIN_SEATS } from '../../../shared/constants.ts';
+import { LAMPS, PLACES, seatPosition, WALLS } from '../../../shared/layout.ts';
+import type { Phase, View } from '../../../shared/protocol.ts';
+import type { CreateWorld, Settings } from '../contracts.ts';
+import { Carving, dice, sin, Skin, surfaces } from './carve.ts';
+import { fen } from './fen.ts';
+import { Finish } from './finish.ts';
+import { chairs, furnish, greatCandle, track } from './furnish.ts';
+import type { Glow } from './furnish.ts';
+import { boardwalks, house } from './village.ts';
+
+const work = PLACES.flatMap(p=>p.station ? [new Vector2(p.station.x,p.station.z)] : []);
+
+/** Red: contact shade, green: ember spill, blue: wet patches. World-space XY of the bake is XZ. */
+function floorLight(texture:CanvasTexture,seats:number) {
+  const canvas:HTMLCanvasElement=texture.image;
+  const ctx=canvas.getContext('2d')!;
+  ctx.setTransform(10,0,0,10,512,512); ctx.fillStyle='#ff0000'; ctx.fillRect(-52,-52,104,104);
+  const pool=(x:number,z:number,w:number,h:number,color:string)=>{
+    ctx.save(); ctx.translate(x,z); ctx.scale(w,h);
+    const fade=ctx.createRadialGradient(0,0,0,0,0,1);
+    fade.addColorStop(0,color); fade.addColorStop(1,'transparent');
+    ctx.fillStyle=fade; ctx.fillRect(-1,-1,2,2); ctx.restore();
+  };
+  ctx.globalCompositeOperation='multiply';
+  for (const w of WALLS) {
+    const n=Math.ceil(Math.hypot(w.x1-w.x0,w.z1-w.z0)/.58);
+    for(let i=0;i<=n;i++) pool(w.x0+(w.x1-w.x0)*i/n,w.z0+(w.z1-w.z0)*i/n,1.26,1.26,'#00000072');
+  }
+  for(let i=0;i<seats;i++) {
+    const p=seatPosition(i,seats); pool(p.x,p.z,.87,.78,'#000000ea');
+  }
+  pool(0,0,2.44,2.44,'#000000ec');
+  for(const l of LAMPS) pool(l.x,l.z,.59,.59,'#000000bf');
+  for(const p of PLACES) {
+    if(!p.station) continue;
+    const {x,z}=p.station;
+    pool(x,z+Math.sign(z)*.8,2.23,1.17,'#000000ed');
+  }
+  ctx.globalCompositeOperation='lighter';
+  for (const p of PLACES) {
+    if (!p.station) continue;
+    const {x,z}=p.station;
+    if(p.id==='smokehouse'||p.id==='chandlery') pool(x-Math.sign(x)*3.73,z+1.08*Math.sign(z),3.71,2.24,p.id==='smokehouse'?'#00ff00':'#006100');
+    if(p.id==='peat-kiln') pool(x-3.41,z-.51,3.04,3.03,'#00ff00');
+  }
+  const rand=dice(721);
+  for(let i=0;i<3300;i++) pool(rand()*88-44,rand()*88-44,.33+rand()*1.24,.146+rand()*.54,'#0000bb');
+  ctx.globalCompositeOperation='source-over';
+  texture.needsUpdate=true;
+}
+
+/** Light the exact protection disc, including plank intersections beyond a doorway. */
+function wetTimber(lamps:Vector3[], field:CanvasTexture) {
+  const material = new MeshPhongMaterial({
+    vertexColors:true,map:surfaces(),side:DoubleSide,specular:0x33271f,shininess:29,
+  });
+  material.onBeforeCompile = shader => {
+    shader.uniforms.lamps={value:lamps}; shader.uniforms.work={value:work};
+    shader.uniforms.field={value:field};
+    shader.vertexShader=`varying vec3 timber;\n`+shader.vertexShader.replace('#include <begin_vertex>',`
+      #include <begin_vertex>
+      vec4 local=vec4(transformed,1.);
+      #ifdef USE_INSTANCING
+        local=instanceMatrix*local;
+      #endif
+      timber=(modelMatrix*local).xyz;
+    `);
+    shader.fragmentShader=`varying vec3 timber;uniform sampler2D field;uniform vec3 lamps[${lamps.length}];uniform vec2 work[${work.length}];\n`+
+      shader.fragmentShader.replace('#include <opaque_fragment>',`
+      vec3 glow=max(vec3(0.),vColor.rgb-vec3(1.1));
+      outgoingLight+=glow*vec3(.65,.55,.45);
+      float ground=1.-smoothstep(.035,.22,abs(timber.y));
+      vec3 localLight=texture2D(field,vec2(.5)+timber.xz*vec2(10.,-10.)/1024.).rgb;
+      float wet=localLight.b*ground;
+      outgoingLight+=localLight.g*(1.-smoothstep(1.36,3.5,timber.y))*vec3(1.,.28,.061)*(diffuseColor.rgb*2.44+.034);
+      for(int i=0;i<${lamps.length};i++) {
+        vec3 lamp=lamps[i];
+        vec2 delta=timber.xz-lamp.xy;
+        float d=length(delta);
+        float pool=1.-smoothstep(${LAMP_RADIUS}-.21,${LAMP_RADIUS}+.04,d);
+        float ring=1.-smoothstep(.022,.082,abs(d-${LAMP_RADIUS}));
+        float wash=pool*(.33+1.96/(1.+d*d*.37))*(1.-smoothstep(2.1,4.3,timber.y));
+        float twist=sin(dot(delta,vec2(11.,14.)));
+        outgoingLight+=lamp.z*vec3(1.,.51,.154)*(wash*diffuseColor.rgb+ring*ground*(.281+.081*twist));
+      }
+      for(int i=0;i<${work.length};i++) {
+        vec3 gap=timber-vec3(work[i].x,1.26,work[i].y);
+        float d2=dot(gap,gap);
+        outgoingLight+=diffuseColor.rgb*vec3(1.,.57,.23)*1.27/(1.+d2*d2*.136);
+      }
+      float grazing=1.-abs(normalize(cameraPosition-timber).y);
+      outgoingLight*=mix(1.,localLight.r,ground*.87)*(1.-wet*.27);
+      outgoingLight+=wet*grazing*grazing*fogColor*.25;
+      #include <opaque_fragment>
+    `);
+  };
+  return material;
+}
+
+function coronas(glow:Glow[]) {
+  const g=new BufferGeometry();
+  g.setAttribute('position',new Float32BufferAttribute(glow.flatMap(([x,y,z])=>[x,y,z]),3));
+  g.setAttribute('radius',new Float32BufferAttribute(glow.map(p=>p[3]),1));
+  const uniforms = {scale:{value:1},time:{value:0},night:{value:0}};
+  const points = new Points(g,new ShaderMaterial({
+    transparent:true,blending:AdditiveBlending,depthWrite:false,uniforms,
+    vertexShader:`attribute float radius;uniform float scale,time,night;varying vec3 light;
+    void main(){
+      vec4 mv=modelViewMatrix*vec4(position,1.);
+      float d=-mv.z;
+      bool far=radius==.715;
+      float wave=.76+.24*sin(time*2.1+position.x*11.);
+      light=(far?vec3(.65,.94,.61):vec3(1.,.424,.086))*wave;
+      light*=exp(-.0012*d*d)*smoothstep(.15,1.1,d);
+      if(far) {mv.y+=wave*.5; light*=.48+night;}
+      if(radius<=0.) light=vec3(0.);
+      gl_PointSize=max(2.,radius*scale*projectionMatrix[1][1]/max(.1,d));
+      gl_Position=projectionMatrix*mv;
+      gl_Position.z-=.001;
+    }`,
+    fragmentShader:`varying vec3 light;
+    void main(){
+      float d=length(gl_PointCoord-.5)*2.;
+      float a=max(0.,exp(-d*5.)-.007)+1.2*exp(-d*31.);
+      gl_FragColor=vec4(light,a*.61);
+    }`,
+  }));
+  points.frustumCulled=false;
+  return {points,uniforms};
+}
+
+const dawn = new Color(0x80aaa7), dusk = new Color(0x806554), midnight = new Color(0x143038);
+const skyDay = new Color(0xc7ece9), skyMoot = new Color(0xffcc8d), skyNight = new Color(0x81adca);
+const lightDay = new Color(0xffeac0), lightMoot = new Color(0xff9f4a), lightNight = new Color(0x8bc7da);
+
+export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
+  const root = new Group(); root.name='Candlefen'; scene.add(root);
+  const initialFog=scene.fog, initialBackground=scene.background;
+  const lamps = LAMPS.map(l=>new Vector3(l.x,l.z,1));
+  const bake=document.createElement('canvas'); bake.width=bake.height=1024;
+  const field=new CanvasTexture(bake);
+  floorLight(field,MIN_SEATS);
+  const wood = wetTimber(lamps,field);
+  const glow:Glow[]=[];
+  function build(geometry:BufferGeometry,shadow=true) {
+    const mesh = new Mesh(geometry,wood);
+    mesh.castShadow=shadow; mesh.receiveShadow=true; root.add(mesh);
+    return mesh;
+  }
+  build(boardwalks());
+  for (const [i,place] of PLACES.entries()) {
+    const c=new Carving(45+i);
+    house(c,place); furnish(c,place,glow); build(c.geometry());
+  }
+  const ground = fen(scene,root,camera,renderer,wood,glow,lamps);
+  const chairRing = build(chairs(MIN_SEATS));
+  let seats=MIN_SEATS;
+  const candle = build(greatCandle()); candle.position.y=.486;
+  const flameShape = new Carving();
+  flameShape.turn(0,0,0,.068,.126,.132,0xffdd8c,Skin.Wax,4);
+  flameShape.rod([0,.132,0],[.047,.512,0],.126,0,0xff893f,9,Skin.Wax,3.8);
+  const flame = new Mesh(flameShape.geometry(),new MeshBasicMaterial({vertexColors:true}));
+  root.add(flame);
+  const greatLight = new PointLight(0xffad57,22,11,1.74);
+  const lantern = new PointLight(0xffad55,5,5.4);
+  const skyLight = new HemisphereLight(0xc7ece9,0x8a6350,1.7);
+  const sun = new DirectionalLight(0xffeac0,1.65);
+  sun.position.set(-38,58,-47);
+  Object.assign(sun.shadow.camera,{left:-60,right:60,top:60,bottom:-60,near:.5,far:169});
+  sun.shadow.camera.updateProjectionMatrix();
+  sun.shadow.bias=-.00033; sun.shadow.normalBias=.056; sun.shadow.radius=2;
+  root.add(greatLight,lantern,skyLight,sun);
+  const glass = new Carving(); glass.turn(0,1.78,0,.162,.218,.531,0xffffff,Skin.Wax,1,6);
+  const glazing = glass.geometry();
+  const lanterns=LAMPS.map(l=>{
+    const bulb = new Mesh(glazing,new MeshBasicMaterial());
+    bulb.position.set(l.x,0,l.z); root.add(bulb);
+    glow.push([l.x,2.06,l.z,2.24]);
+    return {bulb,seconds:0};
+  });
+  glow.push([0,1,0,1.96]);
+  const aura = coronas(glow); root.add(aura.points);
+  const auraPositions = aura.points.geometry.getAttribute('position');
+  const auraSizes = aura.points.geometry.getAttribute('radius');
+  const cold = new Color(0x493727), hot = new Color(0xffbf56).multiplyScalar(4.62);
+  const offEvent = game.onMessage(msg=>{
+    if (msg.t==='event' && msg.event.kind==='flicker') {
+      const id=msg.event.lamp;
+      const lamp=lanterns[LAMPS.findIndex(l=>l.id===id)];
+      if (lamp) lamp.seconds=2.2;
+    }
+  });
+  const traces = new Map<string,Mesh>();
+  const composer = new EffectComposer(renderer);
+  const first = new RenderPass(scene,camera), finish = new Finish();
+  composer.addPass(first); composer.addPass(finish);
+  const oldPixelRatio = renderer.getPixelRatio(), oldShadow = renderer.shadowMap.enabled, oldType=renderer.shadowMap.type;
+  const size = renderer.getSize(new Vector2());
+  let quality:Settings['quality'] = game.settings.quality;
+  function resize(width:number,height:number) {
+    size.set(width,height);
+    const level = quality==='high'?2:quality==='medium'?1:0;
+    const ratio = Math.min(window.devicePixelRatio,[.72,.94,1.35][level]!);
+    renderer.setPixelRatio(ratio); renderer.setSize(width,height,false);
+    composer.setPixelRatio(ratio); composer.setSize(width,height);
+    ground.size(width*ratio,height*ratio,level);
+    aura.uniforms.scale.value=height*ratio*.5;
+    renderer.shadowMap.enabled=level>0; renderer.shadowMap.type=PCFShadowMap;
+    renderer.shadowMap.needsUpdate=level>0;
+    sun.castShadow=level>0;
+    const pixels = level===2?4096:2048;
+    if (pixels!==sun.shadow.mapSize.x) {
+      sun.shadow.map?.dispose(); sun.shadow.map=null;
+      sun.shadow.mapSize.set(pixels,pixels);
+    }
+  }
+  resize(size.x,size.y);
+  const offSettings = game.onSettings(settings=>{
+    if (quality===settings.quality) return;
+    quality=settings.quality; resize(size.x,size.y);
+  });
+  let phase:Phase='lobby', seconds=0, wax=.28, targetWax=.28;
+  let night=0,moot=0,startNight=0,startMoot=0,fade=3;
+  let view:View|null=null;
+  return {
+    resize,
+    update(_dt,next) {
+      view=next;
+      if (phase!==next.phase) {
+        phase=next.phase; fade=0; startNight=night; startMoot=moot;
+      }
+      if (next.seats!==seats) {
+        seats=next.seats; chairRing.geometry.dispose(); chairRing.geometry=chairs(seats);
+        floorLight(field,seats);
+      }
+      targetWax=phase==='lobby'?.28:MathUtils.clamp(next.wax/Math.max(next.waxGoal,1),0,1);
+      for (const [id,mesh] of traces) if (!next.traces.some(t=>t.id===id)) {
+        mesh.removeFromParent(); mesh.geometry.dispose(); traces.delete(id);
+      }
+      for (const t of next.traces) if (!traces.has(t.id)) {
+        const mesh=build(track(t),false);
+        mesh.position.set(t.x,0,t.z); mesh.rotation.y=t.heading; traces.set(t.id,mesh);
+      }
+    },
+    render(dt) {
+      seconds+=dt; fade+=dt;
+      const t=MathUtils.smoothstep(fade,0,3);
+      night=MathUtils.lerp(startNight,phase==='night'?1:0,t);
+      moot=MathUtils.lerp(startMoot,phase==='moot'?1:0,t);
+      const dark=night+.37*moot;
+      ground.fog.color.copy(dawn).lerp(dusk,moot).lerp(midnight,night);
+      ground.fog.density=.039+.009*night+.017*moot;
+      skyLight.color.copy(skyDay).lerp(skyMoot,moot).lerp(skyNight,night);
+      skyLight.intensity=1.84-1.59*night-.77*moot;
+      sun.color.copy(lightDay).lerp(lightMoot,moot).lerp(lightNight,night); sun.intensity=1.78-1.57*dark;
+      wax=MathUtils.damp(wax,targetWax,3.4,dt);
+      const shimmer=game.settings.reducedFlicker?.016:.07;
+      const fire=1+shimmer*(sin(seconds*7.4)+sin(seconds*14.9)*.51);
+      // The holder sinks during deliberation to keep the opposite seated face visible.
+      candle.scale.y=MathUtils.lerp(.401+.583*wax,.226+.167*wax,moot);
+      flame.position.y=candle.position.y+candle.scale.y*1.033;
+      flame.scale.setScalar(MathUtils.lerp(.54+.62*wax,.29+.17*wax,moot)*fire);
+      flame.rotation.z=sin(seconds*3.9)*.126;
+      greatLight.position.y=flame.position.y+.33;
+      greatLight.intensity=(16+wax*9+21*moot-11*night)*fire;
+      auraPositions.setY(glow.length-1,flame.position.y+.11);
+      auraPositions.needsUpdate=true;
+      aura.uniforms.time.value=seconds; aura.uniforms.night.value=night;
+      let closest=Infinity;
+      for (let i=0;i<lamps.length;i++) {
+        const r=lamps[i]!, l=lanterns[i]!;
+        l.seconds=Math.max(0,l.seconds-dt);
+        const on=!view || view.litLamps.includes(LAMPS[i]!.id);
+        let power=on?1:0;
+        if (l.seconds>0 && on) power=game.settings.reducedFlicker ? 1-.27*sin(l.seconds*Math.PI/2.2) : .62+.33*sin(16*l.seconds)+.045*sin(43*l.seconds);
+        if (r.z!==power) {
+          auraSizes.setX(glow.length-1-lamps.length+i,2.24*power); auraSizes.needsUpdate=true;
+          r.z=power;
+        }
+        l.bulb.material.color.copy(cold).lerp(hot,power);
+        const d=(r.x-camera.position.x)**2+(r.y-camera.position.z)**2;
+        if (power && d<closest) {
+          closest=d; lantern.position.set(r.x,2.05,r.y); lantern.intensity=power*6.2;
+        }
+      }
+      if (closest===Infinity) lantern.intensity=0;
+      ground.render(seconds,night); composer.render(dt);
+    },
+    dispose() {
+      offEvent(); offSettings(); root.removeFromParent();
+      scene.fog=initialFog; scene.background=initialBackground;
+      ground.dispose(); first.dispose(); finish.dispose(); composer.dispose();
+      root.traverse(node=>{
+        if (node instanceof InstancedMesh) node.dispose();
+        if (node instanceof Mesh || node instanceof Points) {
+          if (node.geometry!==glazing) node.geometry.dispose();
+          if (node.material!==wood) node.material.dispose();
+        }
+      });
+      wood.map?.dispose(); wood.dispose(); field.dispose(); glazing.dispose(); sun.dispose(); lantern.dispose(); greatLight.dispose();
+      renderer.shadowMap.enabled=oldShadow; renderer.shadowMap.type=oldType; renderer.setPixelRatio(oldPixelRatio);
+    },
+  };
+};
