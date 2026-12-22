@@ -1,0 +1,330 @@
+import { expect, test } from 'vitest';
+import {
+  INPUT_DT, NAME_MAX, PHASE_SECONDS, REJOIN_GRACE_SECONDS, RUN_SPEED, SIGHT_RANGE, VOICE_RANGE,
+} from '../shared/constants.ts';
+import { PLACES } from '../shared/layout.ts';
+import type { ClientMsg, ServerMsg, View } from '../shared/protocol.ts';
+import { decode, MESSAGE_BYTES } from './messages.ts';
+import { Peer, Rooms } from './room.ts';
+
+class Client {
+  stream: string[] = [];
+  peer = new Peer(msg => this.stream.push(JSON.stringify(msg)));
+  readonly rooms: Rooms;
+
+  constructor(rooms: Rooms, room = '', token?: string, now = 0) {
+    this.rooms = rooms;
+    this.send({ t: 'join', room, token, name: 'Juniper' }, now);
+  }
+
+  send(msg: ClientMsg, now = 0): void {
+    this.rooms.receive(this.peer, JSON.stringify(msg), now);
+  }
+
+  messages(): ServerMsg[] {
+    return this.stream.map(line => JSON.parse(line) as ServerMsg);
+  }
+
+  get welcome() {
+    return this.messages().find(m => m.t === 'welcome')!;
+  }
+
+  get view(): View {
+    return this.messages().findLast(m => m.t === 'view')!;
+  }
+}
+
+function fullRoom(count = 5) {
+  const rooms = new Rooms();
+  const host = new Client(rooms);
+  host.send({ t: 'seats', count });
+  const clients = [host];
+  while (clients.length < count) clients.push(new Client(rooms, host.welcome.room));
+  host.send({ t: 'start' });
+  rooms.tick(0);
+  const round = host.peer.room!.round!;
+  const fen = round.players.filter(p => p.side === 'fen');
+  const hollow = round.players.filter(p => p.side === 'hollow');
+  return { rooms, clients, round, fen, hollow, host };
+}
+
+const night = PHASE_SECONDS.day + PHASE_SECONDS.moot;
+const ready = { kind: 'ready', sending: false, key: '03af8b08-b84f-4a78-8769-625f27bc11ea' };
+
+test('only an empty code creates; lobby seat count, capacity and host actions are authoritative', () => {
+  const rooms = new Rooms();
+  for (const unknown of ['BCDFG', '../', ' ', 'CABIN']) {
+    expect(new Client(rooms, unknown).messages()).toMatchObject([{ t: 'error', code: 'no-room' }]);
+  }
+  const host = new Client(rooms);
+  const code = host.welcome.room;
+  expect(code).toMatch(/^[BCDFGHJKLMNPQRSTVWXZ]{5}$/);
+  const other = new Client(rooms, code.toLowerCase(), 'unrecognised');
+  expect(other.view.host).toBe(host.welcome.id);
+  other.send({ t: 'seats', count: 10 });
+  other.send({ t: 'start' });
+  expect(other.messages().slice(-2)).toMatchObject([{ code: 'not-allowed' }, { code: 'not-allowed' }]);
+  for (let i = 0; i < 3; i++) new Client(rooms, code);
+  expect(new Client(rooms, code).messages()).toMatchObject([{ code: 'room-full' }]);
+  host.send({ t: 'seats', count: 7 });
+  host.send({ t: 'start' });
+  rooms.tick(0);
+  expect(host.view.players.filter(p => p.bot)).toHaveLength(2);
+  expect(new Client(rooms, code, 'wrong').messages()).toMatchObject([{ code: 'in-progress' }]);
+  expect(other.stream.join()).not.toContain(host.welcome.token);
+});
+
+test('disconnected hosts cede to the longest continuously connected member; empty rooms expire', () => {
+  const rooms = new Rooms();
+  const first = new Client(rooms);
+  const code = first.welcome.room;
+  const second = new Client(rooms, code, undefined, 1);
+  const third = new Client(rooms, code, undefined, 2);
+  rooms.disconnect(second.peer, 3);
+  const back = new Client(rooms, code, second.welcome.token, 4);
+  rooms.disconnect(first.peer, 5);
+  rooms.tick(5);
+  expect(back.view.host).toBe(third.welcome.id);
+  rooms.disconnect(third.peer, 6);
+  rooms.disconnect(back.peer, 7);
+  rooms.tick(7 + REJOIN_GRACE_SECONDS);
+  expect(new Client(rooms, code, back.welcome.token, 7 + REJOIN_GRACE_SECONDS).messages()).toMatchObject([{ code: 'no-room' }]);
+});
+
+test('a mid-vote bot preserves the ballot and seat; rejoin restores control, not host privileges', () => {
+  const { rooms, clients, host, round } = fullRoom();
+  const now = PHASE_SECONDS.day;
+  const other = clients[1]!;
+  const identity = host.welcome;
+  host.send({ t: 'vote', ballot: other.welcome.id }, now);
+  rooms.disconnect(host.peer, now + 1);
+  rooms.tick(now + 65);
+  expect(other.view.players[0]).toMatchObject({ connected: false, bot: true });
+  expect(round.ballots[identity.id]).toBe(other.welcome.id);
+  const rejoined = new Client(rooms, identity.room, identity.token, now + 66);
+  expect(rejoined.view).toMatchObject({ host: other.welcome.id, phase: 'moot', self: { id: identity.id } });
+  expect(rejoined.view.players[0]).toMatchObject({ connected: true, bot: false });
+  rejoined.send({ t: 'vote', ballot: 'empty-chair' }, now + 67);
+  expect(round.ballots[identity.id]).toBe('empty-chair');
+  rooms.disconnect(rejoined.peer, now + 68);
+  const expired = new Client(rooms, identity.room, identity.token, now + 68 + REJOIN_GRACE_SECONDS);
+  expect(expired.messages()).toMatchObject([{ t: 'error', code: 'in-progress' }]);
+});
+
+test('a bot holds the dropped seat through day and the human resumes from its ackSeq', () => {
+  const rooms = new Rooms();
+  const host = new Client(rooms);
+  const visitor = new Client(rooms, host.welcome.room);
+  host.send({ t: 'start' });
+  rooms.disconnect(visitor.peer, 0);
+  rooms.tick(55);
+  const back = new Client(rooms, visitor.welcome.room, visitor.welcome.token, 55);
+  expect(back.view.self.id).toBe(visitor.welcome.id);
+  expect(back.view.self.ackSeq).toBeGreaterThan(0);
+  expect(back.view.self.errand?.done).toBe(true);
+});
+
+test('move floods and replays cannot spend more than elapsed real inputs plus a small burst', () => {
+  const rooms = new Rooms(10);
+  const c = new Client(rooms);
+  const input = (seq: number) => ({ seq, forward: 1, right: 0, yaw: 0, run: true });
+  c.send({ t: 'move', inputs: [input(1)] });
+  rooms.tick(0);
+  expect(c.view.self.ackSeq).toBe(1);
+  c.send({ t: 'start' });
+  rooms.tick(0);
+  const start = c.view.self;
+  for (let n = 0; n < 25; n++) {
+    c.send({ t: 'move', inputs: Array.from({ length: 10 }, (_, i) => input(n * 10 + 2 + i)) });
+  }
+  rooms.tick(0);
+  const flooded = c.view.self;
+  expect(start.z - flooded.z).toBeCloseTo(6 * RUN_SPEED * INPUT_DT);
+  expect(flooded.ackSeq).toBe(7);
+  c.send({ t: 'move', inputs: [input(7), input(6), input(260), input(261), input(262)] }, 2 * INPUT_DT);
+  rooms.tick(2 * INPUT_DT);
+  expect(c.view.self.ackSeq).toBe(261);
+  expect(flooded.z - c.view.self.z).toBeCloseTo(2 * RUN_SPEED * INPUT_DT);
+  expect(c.view.remaining).toBeCloseTo(PHASE_SECONDS.day - 20 * INPUT_DT);
+  c.send({ t: 'move', inputs: [input(300)] }, PHASE_SECONDS.day / 10);
+  rooms.tick(PHASE_SECONDS.day / 10);
+  expect(c.view.phase).toBe('moot');
+  expect(c.view.self).toMatchObject({ ackSeq: 300, x: start.x, z: start.z });
+});
+
+test('reject invalid fields, unknown actions, oversized or binary-shaped payloads, and cap message rate', () => {
+  const malformed = [null, 1, { t: 'join', room: '', name: 'x'.repeat(NAME_MAX + 1) },
+    { t: 'join', room: '', name: 'x\u0000' }, { t: 'seats', count: 6.5 }, { t: 'seats', count: 11 },
+    { t: 'move', inputs: [{ seq: 1, run: true, yaw: 0, forward: 2, right: 0 }] },
+    { t: 'move', inputs: [] }, { t: 'move', inputs: [{ seq: -1 }] }, { t: 'vote', ballot: [] },
+    { t: 'lantern', on: 1 }, { t: 'errand', active: 'false' }, { t: 'flicker', lamp: null },
+    { t: 'take-trace' }, { t: 'show-evidence' }, { t: 'snuff' }, { t: 'chat', text: '  ' },
+    { t: 'rtc', to: 'p2', data: { ...ready, payload: 'other' } }, { t: 'admin' }];
+  for (const msg of malformed) expect(decode(JSON.stringify(msg))).toBeNull();
+  expect(decode('{')).toBeNull();
+  expect(decode(JSON.stringify({ t: 'start', extra: 'a'.repeat(MESSAGE_BYTES) }))).toBeNull();
+  const rooms = new Rooms();
+  const c = new Client(rooms);
+  c.stream.length = 0;
+  for (let i = 0; i < 500; i++) rooms.receive(c.peer, '{', 0);
+  expect(c.stream.length).toBeGreaterThan(0);
+  expect(c.stream.length).toBeLessThan(500);
+  c.send({ t: 'start' }, 1);
+  rooms.tick(1);
+  expect(c.view.phase).toBe('day');
+});
+
+test('voice signalling validates listen-only readiness, session descriptions and ICE', () => {
+  const session = { key: ready.key, reply: '94908729-8bde-4100-9582-8ab0806b731b' };
+  const signal = (data: unknown) => decode(JSON.stringify({ t: 'rtc', to: 'p2', data }));
+  for (const data of [
+    ready, { ...ready, ...session, sending: true }, { ...session, kind: 'bye' },
+    { ...session, kind: 'description', description: { type: 'offer', sdp: 'v=0' } },
+    { ...session, kind: 'ice', candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 } },
+  ]) expect(signal(data)).toEqual({ t: 'rtc', to: 'p2', data });
+  for (const data of [
+    { kind: 'ready', key: ready.key }, { ...session, kind: 'bye', sending: true },
+    { ...session, kind: 'description', description: { type: 'answer', sdp: 1 } },
+    { ...session, kind: 'ice', candidate: { candidate: '', sdpMid: [] } },
+  ]) expect(signal(data)).toBeNull();
+});
+
+test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit and false work', () => {
+  const { rooms, clients, round, fen, hollow } = fullRoom(7);
+  const viewer = clients[fen[0]!.seat]!;
+  const attacker = hollow[0]!;
+  const partner = hollow[1]!;
+  const victim = fen[1]!;
+  const site = PLACES.find(p => p.id === attacker.errand!.place)!.station!;
+  for (const p of [attacker, fen[0]!]) Object.assign(p, site);
+  const culprit = clients[attacker.seat]!;
+  culprit.send({ t: 'errand', active: true });
+  rooms.tick(1);
+  expect(viewer.view.players[attacker.seat]!.working).toBe(true);
+  rooms.tick(10);
+  expect(culprit.view.self.errand?.done).toBe(true);
+  expect(viewer.view.wax).toBe(0);
+  expect(culprit.view.players[partner.seat]!.side).toBe('hollow');
+  expect(culprit.view.players[victim.seat]!.side).toBeUndefined();
+  rooms.tick(night);
+  for (const p of [attacker, victim]) Object.assign(p, { x: 0, z: 0 });
+  culprit.send({ t: 'snuff', target: victim.id }, night);
+  rooms.tick(night + 2);
+  expect(round.traces).toHaveLength(1);
+  expect(viewer.view.traces).toEqual([]);
+  expect(viewer.view.players[victim.seat]).toMatchObject({ status: 'living', pos: null, working: false, lantern: false });
+  expect(viewer.view.self.snuffUsed).toBe(false);
+  const wisp = clients[victim.seat]!;
+  expect(wisp.messages()).toContainEqual({ t: 'event', event: { kind: 'snuffed-you' } });
+  expect(wisp.view.players.every(p => p.pos && p.side)).toBe(true);
+  expect(wisp.view.traces).toHaveLength(1);
+  const dawn = night + PHASE_SECONDS.night;
+  rooms.tick(dawn);
+  expect(viewer.view.players[victim.seat]).toMatchObject({ status: 'snuffed', pos: null });
+  expect(viewer.view.traces).toHaveLength(1);
+  expect(viewer.stream.join('\n')).not.toMatch(/hollow|culprit|pendingWax|snuffed-you|errand-done|departure/);
+  for (const msg of viewer.messages()) {
+    if (msg.t === 'view') for (const p of msg.players) expect(p).not.toHaveProperty('side');
+  }
+  const trace = viewer.view.traces[0]!;
+  culprit.send({ t: 'take-trace', id: trace.id }, dawn);
+  rooms.tick(dawn + 0.5);
+  expect(viewer.view.players[attacker.seat]!.working).toBe(true);
+  expect(viewer.view.shown).toEqual([]);
+  expect(viewer.view.traces).toEqual([]);
+  rooms.tick(dawn + 1.1);
+  expect(viewer.view.players[attacker.seat]!.working).toBe(false);
+  expect(culprit.view.self.evidence).toHaveLength(1);
+});
+
+test('chat and rtc share proximity and death boundaries; night refusals reveal nothing', () => {
+  const { rooms, clients, round, fen, hollow } = fullRoom(7);
+  const sender = fen[0]!;
+  const victim = fen[1]!;
+  const other = fen[2]!;
+  const attacker = hollow[0]!;
+  const from = clients[sender.seat]!;
+  const to = clients[victim.seat]!;
+  const rtc = { t: 'rtc', to: victim.id, data: ready } as const;
+  const chat = { t: 'chat', text: 'Is that you?' } as const;
+  Object.assign(sender, { x: 0, z: 0 });
+  Object.assign(victim, { x: 0, z: VOICE_RANGE });
+  from.send(chat);
+  from.send(rtc);
+  expect(to.messages().slice(-2)).toMatchObject([{ t: 'chat', channel: 'near' }, { t: 'rtc', from: sender.id }]);
+  victim.z += 0.1;
+  const before = to.stream.length;
+  from.send(chat);
+  const notHeard = from.stream.length;
+  from.send(rtc);
+  expect(to.stream).toHaveLength(before);
+  const refusal = from.stream.slice(notHeard);
+  expect(refusal).toEqual([]);
+  rooms.tick(PHASE_SECONDS.day);
+  victim.z = SIGHT_RANGE + 10;
+  from.send(chat, PHASE_SECONDS.day);
+  from.send(rtc, PHASE_SECONDS.day);
+  expect(to.messages().slice(-2)).toMatchObject([{ t: 'chat', channel: 'moot' }, { t: 'rtc' }]);
+  rooms.tick(night);
+  for (const p of [attacker, victim, sender]) Object.assign(p, { x: 0, z: 0 });
+  clients[attacker.seat]!.send({ t: 'snuff', target: victim.id }, night);
+  const after = from.stream.length;
+  const wispStart = to.stream.length;
+  from.send(rtc, night);
+  expect(from.stream.slice(after)).toEqual(refusal);
+  expect(to.stream).toHaveLength(wispStart);
+  other.status = 'banished';
+  to.send({ t: 'rtc', to: sender.id, data: ready }, night);
+  to.send(chat, night);
+  expect(from.stream).toHaveLength(after);
+  expect(clients[other.seat]!.messages().at(-1)).toMatchObject({ t: 'chat', channel: 'wisp' });
+  to.send({ t: 'rtc', to: other.id, data: ready }, night);
+  expect(clients[other.seat]!.messages().at(-1)).toMatchObject({ t: 'rtc' });
+  expect(round.victim).toBe(victim.id);
+});
+
+test('living sight cuts off for distant people and traces, not for wisps', () => {
+  const { rooms, clients, fen, round } = fullRoom();
+  const viewer = clients[fen[0]!.seat]!;
+  const wisp = fen[1]!;
+  wisp.status = 'banished';
+  Object.assign(fen[0]!, { x: 0, z: 0 });
+  Object.assign(fen[2]!, { x: 0, z: SIGHT_RANGE + 1 });
+  round.traces.push({ id: 'old', x: 0, z: SIGHT_RANGE + 1, residue: 'beeswax', heading: 0 });
+  rooms.tick(1);
+  expect(viewer.view.players[fen[2]!.seat]!.pos).toBeNull();
+  expect(viewer.view.players[wisp.seat]!).toMatchObject({ pos: null, side: 'fen' });
+  expect(viewer.view.traces).toEqual([]);
+  expect(clients[wisp.seat]!.view.traces).toHaveLength(1);
+  fen[0]!.z = 1;
+  rooms.tick(2);
+  expect(viewer.view.players[fen[2]!.seat]!.pos).not.toBeNull();
+  expect(viewer.view.traces).toHaveLength(1);
+});
+
+test('lobby and over connect everyone; only the host can reset, with no role or ballot carryover', () => {
+  const rooms = new Rooms();
+  const host = new Client(rooms);
+  const guest = new Client(rooms, host.welcome.room);
+  host.send({ t: 'chat', text: 'Welcome' });
+  expect(guest.messages().at(-1)).toMatchObject({ t: 'chat', channel: 'lobby' });
+  host.send({ t: 'start' });
+  const r = host.peer.room!.round!;
+  r.pendingWax = r.goal;
+  r.players[1]!.status = 'banished';
+  const dawn = night + PHASE_SECONDS.night;
+  rooms.tick(dawn);
+  expect(host.view.phase).toBe('over');
+  expect(host.view.players.every(p => p.side)).toBe(true);
+  guest.send({ t: 'chat', text: 'I knew it' }, dawn);
+  expect(host.messages().at(-1)).toMatchObject({ t: 'chat', channel: 'lobby' });
+  guest.send({ t: 'again' }, dawn);
+  expect(guest.messages().at(-1)).toMatchObject({ code: 'not-allowed' });
+  host.send({ t: 'again' }, dawn);
+  rooms.tick(dawn);
+  expect(host.view).toMatchObject({ phase: 'lobby', self: { side: null }, ballots: {}, outcome: null });
+  expect(host.view.players).toHaveLength(2);
+  host.send({ t: 'start' }, dawn);
+  rooms.tick(dawn);
+  expect(guest.view).toMatchObject({ phase: 'day', day: 1, wax: 0, self: { status: 'living' } });
+});
