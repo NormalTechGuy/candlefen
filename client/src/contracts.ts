@@ -1,0 +1,70 @@
+import type { Camera, Scene, WebGLRenderer } from 'three';
+import type { ClientMsg, ServerMsg, View } from '../../shared/protocol.ts';
+
+export interface Settings {
+  sensitivity: number;
+  fov: number;
+  headBob: boolean;
+  reducedFlicker: boolean;
+  captions: boolean;
+  textScale: number;
+  quality: 'low' | 'medium' | 'high';
+  master: number;
+  voice: number;
+  microphone: boolean;
+  /** Action name to KeyboardEvent.code. */
+  keys: Record<Action, string>;
+}
+
+export type Action = 'forward' | 'back' | 'left' | 'right' | 'run' | 'interact' | 'lantern' | 'role' | 'chat' | 'menu';
+
+/** What the crosshair is on. The controller owns it; the interface and audio only read it. */
+export type Focus =
+  | { kind: 'errand' }
+  | { kind: 'trace'; id: string }
+  | { kind: 'snuff'; target: string }
+  | { kind: 'lamp'; id: string }
+  | null;
+
+export type Unsubscribe = () => void;
+
+/** The only way modules talk to each other or to the server. */
+export interface Game {
+  readonly view: View | null;
+  readonly focus: Focus;
+  readonly settings: Readonly<Settings>;
+  readonly pointerLocked: boolean;
+  send(msg: ClientMsg): void;
+  onMessage(fn: (msg: ServerMsg) => void): Unsubscribe;
+  onConnection(fn: (state: 'connecting' | 'open' | 'lost') => void): Unsubscribe;
+  updateSettings(patch: Partial<Settings>): void;
+  onSettings(fn: (settings: Readonly<Settings>) => void): Unsubscribe;
+  /** While true, movement and look input are ignored and the pointer is free. False does not recapture it. */
+  setInterfaceOpen(open: boolean): void;
+  /** Resolves false when the browser refuses the pointer lock. */
+  capturePointer(): Promise<boolean>;
+}
+
+/** Per-frame modules. `dt` is seconds since the last frame, already clamped. */
+export interface FrameModule {
+  update(dt: number, view: View): void;
+  dispose(): void;
+}
+
+/** client/src/world/index.ts: village, water, fog, sky, lamps, Great Candle, traces, post-processing. */
+export type CreateWorld = (game: Game, scene: Scene, camera: Camera, renderer: WebGLRenderer) => FrameModule & {
+  render(dt: number): void;
+  resize(width: number, height: number): void;
+};
+
+/** client/src/actors/index.ts: other players, wisps, lanterns, the local player's hands. */
+export type CreateActors = (game: Game, scene: Scene, camera: Camera) => FrameModule;
+
+/** client/src/ui/index.ts: title, lobby, HUD, moot, chat, settings, captions, ending. Runs before a view exists. */
+export type CreateUi = (game: Game, root: HTMLElement) => { dispose(): void };
+
+/** client/src/audio/index.ts: synthesised ambience, effects, music and proximity voice. */
+export type CreateAudio = (game: Game, camera: Camera) => FrameModule & {
+  /** Must be called from a user gesture. */
+  unlock(): Promise<void>;
+};
