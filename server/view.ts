@@ -26,8 +26,8 @@ export function channel(r: Round | null, a: number, b: number): Extract<ServerMs
   const from = r.players[a]!;
   const to = r.players[b]!;
   if (from.status !== 'living') return to.status === 'living' ? null : 'wisp';
-  if (to.status !== 'living') return null;
   if (r.phase === 'moot') return 'moot';
+  if (to.status !== 'living') return null;
   return distanceSq(from, to) <= VOICE_RANGE ** 2 ? 'near' : null;
 }
 
@@ -72,7 +72,8 @@ export function viewFor(table: Table, index: number): View {
       nearest = d;
     }
   }
-  let hunt: SelfView['hunt'] = hunting && me?.scent ? { state: 'distant', heading: me.scent.heading } : null;
+  let hunt: SelfView['hunt'] = hunting && me?.scent
+    ? { state: 'distant', heading: me.scent.heading, age: r.time - me.scent.measuredAt } : null;
   if (prey && me && r) {
     hunt = { target: prey.id, state: prey.lantern ? 'lantern' : protectedByLamp(r.litLamps, prey)
       ? 'lamp' : canSnuff(r, me, prey) ? 'ready' : 'far' };

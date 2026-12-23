@@ -4,7 +4,7 @@ import { distanceSq, protectedByLamp } from '../../../shared/rules.ts';
 import type { Game } from '../contracts.ts';
 import { icon, seal } from './art.ts';
 import { el, status } from './dom.ts';
-import { bearing, bellText, dawnHint, destination, huntText, keyName, lampActions, pickupText, places, safety, sideName } from './rules.ts';
+import { bearing, bellText, dawnHint, destination, fading, huntText, keyName, lampActions, pickupText, places, safety, sideName, wispHint } from './rules.ts';
 import type { SearchState } from './rules.ts';
 
 export function roleCard(view: View, key: string) {
@@ -94,6 +94,7 @@ export function hud(game: Game) {
     reportedTaken = taken;
     lampLit = lit;
     const disturbed = taken ? pickupText(taken, self.evidence) : '';
+    prompt.classList.toggle('lamp-actions', kind === 'lamp');
     if (kind === 'searched') {
       if (searchState === 'looking') {
         searchState = 'searched';
@@ -112,14 +113,15 @@ export function hud(game: Game) {
     else if (kind === 'snuff') prompt.replaceChildren(key, ' Snuff');
     else if (kind === 'trace') prompt.replaceChildren(key, ' Take trace');
     else if (kind === 'lamp') {
-      const { flicker, action, breath } = lampActions(last.phase, lit, self);
+      const { flicker, action, breath, caution } = lampActions(last.phase, lit, self);
       const first = el('div');
       first.append(key, ' Flicker');
       if (flicker) first.append(el('span', 'muted', ` · ${flicker}`));
       const second = el('div');
       second.append(el('kbd', '', keyName(keys.lantern)), ` ${action}`);
-      if (breath) second.append(el('span', 'muted', ` · ${breath}`));
+      if (breath) second.append(el('div', 'muted', breath));
       prompt.replaceChildren(first, second);
+      if (caution) prompt.append(el('strong', 'caution', caution));
     }
     if (taken) prompt.append(el('div', 'muted', disturbed));
   }
@@ -136,7 +138,9 @@ export function hud(game: Game) {
       commands.textContent = `${keyName(keys.chat)} Chat · ${keyName(keys.role)} Side · ${keyName(keys.menu)} Menu`;
       lastKind = '';
       lastHeading = '';
-      compass.hidden = site.hidden = view.phase === 'night' && !wisp;
+      site.hidden = view.phase === 'night' && !wisp;
+      compass.hidden = site.hidden && self.side !== 'hollow';
+      hint.classList.remove('fading');
       protection.hidden = view.phase !== 'night' || wisp || self.side === 'hollow';
       bag.hidden = lamp.hidden = moot || wisp;
       commands.hidden = open || (moot && !wisp);
@@ -174,15 +178,15 @@ export function hud(game: Game) {
       const work = view.notches;
       text(notches, work ? `${places.get(work.place)!.name} · ${work.count} ${work.count === 1 ? 'has' : 'have'} worked here today` : '');
       const heading = me?.pos ? bearing(me.pos.yaw) : '';
-      if (lastHeading !== heading || changed) {
-        compass.textContent = wisp ? 'Wisp' : `Facing ${heading || 'the fen'}`;
+      if (!wisp && (lastHeading !== heading || changed)) {
+        compass.textContent = `Facing ${heading || 'the fen'}`;
         lastHeading = heading;
       }
       if (wisp) {
         if (last?.self.embers !== self.embers || last.self.breathsLeft !== self.breathsLeft || last.self.flickerUsed !== self.flickerUsed) lastKind = '';
+        text(compass, view.phase === 'night' ? `Wisp · ${self.breathsLeft} breath${self.breathsLeft === 1 ? '' : 's'} left tonight` : 'Wisp');
         text(site, `Embers · ${self.embers} / ${EMBER_COST}`);
-        text(hint, moot ? 'Gather embers while they talk' : view.phase === 'day' ? 'Gather embers for tonight' :
-          `${self.breathsLeft} breath${self.breathsLeft === 1 ? '' : 's'} left tonight`);
+        text(hint, wispHint(view.phase, self));
       } else {
         const { errand: task } = self;
         if (view.phase === 'day' && task) {
@@ -190,6 +194,7 @@ export function hud(game: Game) {
           text(hint, task.done ? 'Gather in the moothouse when ready' : task.progress > 0 ?
             `Work · ${Math.floor(task.progress * 100)}%` : `Errand · ${destination(task.place, self.x, self.z)}`);
         } else if (self.side === 'hollow') {
+          hint.classList.toggle('fading', !self.snuffUsed && fading(self.hunt));
           text(hint, self.hunt?.state === 'ready' && !self.snuffUsed ? 'Within reach' : huntText(self.hunt, self.snuffUsed));
         } else {
           const state = safety(view.litLamps, self, !!me?.lantern);

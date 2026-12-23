@@ -1,7 +1,7 @@
 import { PerspectiveCamera } from 'three';
 import { expect, test } from 'vitest';
 import { EMBER_COST, INPUT_DT, PLAYER_RADIUS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
-import { DOOR_WIDTH, LAMPS, PLACES, stepMove } from '../../../shared/layout.ts';
+import { DOOR_WIDTH, LAMPS, PLACES, seatPosition, stepMove } from '../../../shared/layout.ts';
 import type { ClientMsg, View } from '../../../shared/protocol.ts';
 import { Controller } from './controller.ts';
 import { chooseFocus } from './focus.ts';
@@ -100,10 +100,39 @@ test('looking down selects the trace; otherwise an errand in reach keeps focus w
   expect(chooseFocus(view, eye, 0, -0.83)).toBeNull();
 });
 
-test('searched patches lose to a live trace, an aimed station and a vulnerable target', () => {
+test('a trace beneath a moot chair wins facing away, nearest first, but not beyond 1.2 metres', () => {
+  const view = day();
+  const seat = seatPosition(0, view.seats);
+  const here = { x: seat.x, y: 1.62, z: seat.z - 0.78 };
+  const underChair = { id: 'chair', x: seat.x, z: seat.z, taken: false, residue: 'peat-ash', heading: 0 } as const;
+  view.traces = [
+    { ...underChair, id: 'ahead', z: here.z - 1.5 },
+    { ...underChair, id: 'close', z: here.z - 1.1 },
+    underChair,
+    { ...underChair, id: 'also-close', x: seat.x + 0.5 },
+  ];
+  expect(chooseFocus(view, here, 0, -0.86)).toEqual({ kind: 'trace', id: 'chair' });
+  expect(chooseFocus(view, here, 0, 0.45)).toEqual({ kind: 'trace', id: 'chair' });
+  view.traces = [underChair];
+  expect(chooseFocus(view, { ...here, z: seat.z - 1.2 }, 0, 0)).toEqual({ kind: 'trace', id: 'chair' });
+  expect(chooseFocus(view, { ...here, z: seat.z - 1.21 }, 0, 0)).toBeNull();
+});
+
+test('a nearby trace cannot be picked up through the moothouse wall', () => {
+  const view = day();
+  const here = { x: 3, y: 1.62, z: 6.48 };
+  view.traces = [{ id: 'outside', x: 3, z: 7.53, taken: false, residue: 'peat-ash', heading: 0 }];
+  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  expect(chooseFocus(view, here, Math.PI, -1.03)).toBeNull();
+});
+
+test('searched patches lose to a live trace, a station in reach and a vulnerable target', () => {
   const view = day();
   view.traces = [{ ...station, id: 'spent', taken: true }];
   expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'errand' });
+  view.traces = [{ x: eye.x, z: eye.z + 1, id: 'behind', taken: true }];
+  expect(chooseFocus(view, eye, Math.PI, -1)).toEqual({ kind: 'errand' });
+  view.traces = [{ ...station, id: 'spent', taken: true }];
   view.self.errand = null;
   expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'searched', id: 'spent' });
   expect(chooseFocus(view, eye, 0, 0)).toBeNull();
@@ -134,6 +163,7 @@ test('a server-selected snuff wins even facing away, but never through a wall or
   expect(chooseFocus(view, here, 0, -0.95)).toEqual({ kind: 'trace', id: 'strands' });
   view.self.snuffUsed = false;
   pos.z = 7.6;
+  view.traces = [];
   expect(chooseFocus(view, here, Math.PI, 0)).toBeNull();
 });
 
@@ -276,6 +306,37 @@ test('blur releases a held errand, rebound movement and run even if no keyup arr
   const movement = messages.filter(m => m.t === 'move');
   expect(movement[0]?.inputs[0]).toMatchObject({ forward: 1, run: true });
   expect(movement[1]?.inputs[0]).toMatchObject({ forward: 0, run: false });
+  controller.dispose();
+});
+
+test('a trace coming into reach does not steal held work, even across delayed server updates', () => {
+  const { messages, view, controller, target, press } = controls();
+  press('KeyE');
+  view.traces = [{ x: eye.x, z: eye.z - 0.9, id: 'wax', taken: false, residue: 'beeswax', heading: 0 }];
+  controller.update(INPUT_DT, view);
+  expect(controller.focus).toEqual({ kind: 'errand' });
+  view.players[0]!.working = true;
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 0, movementY: 520 }));
+  controller.update(INPUT_DT, view);
+  expect(controller.focus).toEqual({ kind: 'errand' });
+  expect(messages).toEqual([{ t: 'errand', active: true }]);
+  target.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyE' }));
+  controller.update(0, view);
+  expect(controller.focus).toEqual({ kind: 'trace', id: 'wax' });
+  press('KeyE');
+  expect(messages.slice(1)).toEqual([{ t: 'errand', active: false }, { t: 'take-trace', id: 'wax' }]);
+  controller.dispose();
+});
+
+test('finishing work releases focus to the nearby trace without consuming the same press', () => {
+  const { controller, view, press, messages } = controls();
+  press('KeyE');
+  view.traces = [{ x: eye.x, z: eye.z + 0.5, id: 'wax', taken: false, residue: 'beeswax', heading: 0 }];
+  view.self.errand!.done = true;
+  controller.update(0, view);
+  expect(controller.focus).toEqual({ kind: 'trace', id: 'wax' });
+  press('KeyE');
+  expect(messages).toEqual([{ t: 'errand', active: true }, { t: 'errand', active: false }]);
   controller.dispose();
 });
 

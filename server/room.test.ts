@@ -359,12 +359,12 @@ test('a distant scent discloses only an eighth-turn heading and stays stale for 
   for (const p of fen) Object.assign(p, { x: 4, z: 40 });
   Object.assign(fen[0]!, { x: 1, z: 2 - HUNT_SENSE_RANGE - 4 });
   rooms.tick(night + 0.1);
-  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0 });
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0, age: expect.closeTo(0.1) });
   Object.assign(fen[0]!, { x: 10, z: 1 });
   rooms.tick(night + 11.9);
-  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0 });
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0, age: expect.closeTo(11.9) });
   rooms.tick(night + 12);
-  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: -Math.PI / 2 });
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: -Math.PI / 2, age: 0 });
   expect(hunter.view.self.canSnuff).toBeNull();
   expect(clients[fen[0]!.seat]!.view.self.hunt).toBeNull();
 });
@@ -465,6 +465,39 @@ test('notches include partial work and Hollow work without disclosing identities
   rooms.tick(moot + 1);
   expect(watcher.view.closing?.why).toBe('settled');
   expect(watcher.view.remaining).toBe(PHASE_SECONDS.moot - 1);
+});
+
+test('wisps hear living moot speakers but cannot answer; signalling crosses both ways only at moot', () => {
+  const { rooms, clients, fen } = fullRoom(7);
+  const speaker = clients[fen[0]!.seat]!;
+  const ghost = clients[fen[1]!.seat]!;
+  const listener = clients[fen[2]!.seat]!;
+  fen[1]!.status = 'snuffed';
+  fen[2]!.status = 'banished';
+  for (const time of [1, moot, night]) {
+    rooms.tick(time);
+    const livingStart = speaker.stream.length;
+    const ghostStart = ghost.stream.length;
+    speaker.send({ t: 'rtc', to: ghost.welcome.id, data: ready }, time);
+    ghost.send({ t: 'rtc', to: speaker.welcome.id, data: ready }, time);
+    if (time === moot) {
+      expect(speaker.messages().slice(livingStart)).toEqual([{ t: 'rtc', from: ghost.welcome.id, data: ready }]);
+      expect(ghost.messages().slice(ghostStart)).toEqual([{ t: 'rtc', from: speaker.welcome.id, data: ready }]);
+    } else {
+      expect(speaker.stream.length).toBe(livingStart);
+      expect(ghost.stream.length).toBe(ghostStart);
+    }
+    speaker.send({ t: 'chat', text: `Speak ${time}` }, time);
+    ghost.send({ t: 'chat', text: `Whisper ${time}` }, time);
+    expect(listener.messages().at(-1)).toMatchObject({ t: 'chat', channel: 'wisp', text: `Whisper ${time}` });
+  }
+  for (const c of [ghost, listener]) {
+    expect(c.messages().filter(m => m.t === 'chat' && m.from === speaker.welcome.id))
+      .toEqual([{ t: 'chat', channel: 'moot', text: `Speak ${moot}`, from: speaker.welcome.id }]);
+  }
+  for (const c of clients) if (c !== ghost && c !== listener) {
+    expect(c.messages().some(m => m.t === 'chat' && (m.from === ghost.welcome.id || m.channel === 'wisp'))).toBe(false);
+  }
 });
 
 test('chat and rtc share proximity and death boundaries; night refusals reveal nothing', () => {

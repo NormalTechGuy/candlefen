@@ -30,7 +30,7 @@ export interface Player extends Point {
   flickerUsed: boolean;
   embers: number;
   breaths: number;
-  scent: { heading: number; refresh: number } | null;
+  scent: { heading: number; measuredAt: number } | null;
 }
 
 interface Departure extends Point {
@@ -297,10 +297,7 @@ function checkGathering(r: Round): void {
     if (placeAt(p.x, p.z) === 'moothouse') inside++;
     else if (!p.errand?.done) unfinished = true;
   }
-  if (r.gathering?.inside !== inside || r.gathering.living !== living) {
-    r.gathering = { inside, living };
-    r.closing = null;
-  }
+  if (r.gathering?.inside !== inside || r.gathering.living !== living) r.gathering = { inside, living };
   if (inside * 2 <= living || unfinished) r.closing = null;
   else if (!r.closing && r.remaining > GATHER_BELL_SECONDS) {
     r.closing = { why: 'gathered', seconds: GATHER_BELL_SECONDS };
@@ -319,10 +316,12 @@ function spendShelter(r: Round, lamp: string, seconds: number): void {
   } else r.shelter[lamp] = left;
 }
 
+const scentInterval = 12;
+
 function refreshScents(r: Round): void {
   if (r.victim) return;
   for (const p of r.players) {
-    if (p.side !== 'hollow' || p.status !== 'living' || (p.scent && p.scent.refresh > r.time + rounding)) continue;
+    if (p.side !== 'hollow' || p.status !== 'living' || (p.scent && p.scent.measuredAt + scentInterval > r.time + rounding)) continue;
     let closest: Player | null = null;
     let nearest = Infinity;
     for (const other of r.players) {
@@ -339,7 +338,7 @@ function refreshScents(r: Round): void {
     }
     const eighth = Math.PI / 4;
     const heading = Math.round(Math.atan2(p.x - closest.x, p.z - closest.z) / eighth) * eighth;
-    p.scent = { heading, refresh: r.time + 12 };
+    p.scent = { heading, measuredAt: r.time };
   }
 }
 
@@ -356,7 +355,7 @@ export function advance(r: Round, seconds: number): void {
       }
     } else if (r.phase === 'night') {
       refreshScents(r);
-      if (!r.victim) for (const p of r.players) if (p.scent) dt = Math.min(dt, p.scent.refresh - r.time);
+      if (!r.victim) for (const p of r.players) if (p.scent) dt = Math.min(dt, p.scent.measuredAt + scentInterval - r.time);
     }
     seconds -= dt;
     r.time += dt;

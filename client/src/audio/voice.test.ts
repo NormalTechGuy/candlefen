@@ -17,7 +17,7 @@ function view(id = 'a', phase: Phase = 'day', self: Status = 'living', other: St
   };
 }
 
-test.each(['lobby', 'day', 'moot', 'night', 'over'] as const)('%s voice follows the chat partition', phase => {
+test.each(['lobby', 'day', 'moot', 'night', 'over'] as const)('%s enforces voice direction and range', phase => {
   const states = ['living', 'snuffed', 'banished'] as const;
   for (const self of states) for (const remote of states) {
     const v = view('a', phase, self, remote), p = v.players[0]!;
@@ -25,12 +25,13 @@ test.each(['lobby', 'day', 'moot', 'night', 'over'] as const)('%s voice follows 
     const ghosts = self !== 'living' && remote !== 'living';
     const living = self === 'living' && remote === 'living';
     const global = together || ghosts || (living && phase === 'moot');
+    const unrestricted = global ? 'clear' : phase !== 'moot' ? null : self === 'living' ? 'send' : 'receive';
     p.pos!.x = VOICE_RANGE;
-    expect(route(v, p)).toBe(global ? 'clear' : living ? 'near' : null);
+    expect(route(v, p)).toBe(unrestricted ?? (living ? 'near' : null));
     p.pos!.z = 0.1;
-    expect(route(v, p)).toBe(global ? 'clear' : null);
+    expect(route(v, p)).toBe(unrestricted);
     p.pos = null;
-    expect(route(v, p)).toBe(global ? 'clear' : null);
+    expect(route(v, p)).toBe(unrestricted);
     p.connected = false;
     expect(route(v, p)).toBeNull();
     p.connected = p.bot = true;
@@ -48,6 +49,10 @@ class Peer {
   sender = { replaceTrack: vi.fn(async () => { this.sending = true; }) };
   sending = false;
   addTrack = vi.fn(() => { this.sending = true; return this.sender; });
+  addTransceiver = vi.fn((_track: unknown, options: RTCRtpTransceiverInit) => {
+    this.sending = options.direction === 'sendonly';
+    return { sender: this.sender };
+  });
   removeTrack = vi.fn(() => { this.sending = false; });
   getTransceivers = () => [{ sender: this.sender, direction: this.sending ? 'sendrecv' : 'recvonly' }];
   addIceCandidate = vi.fn();
@@ -69,7 +74,14 @@ function seat(id: string) {
   const track: { stop: typeof stop; onended?: () => void } = { stop };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] } as unknown as MediaStream;
   const capture = vi.fn(async () => stream);
-  const game = { updateSettings, send(m: ClientMsg) { if (m.t === 'rtc') sent.push(m.data as Packet); } };
+  const play = vi.fn(() => ({ position: vi.fn(), dispose }));
+  const ready: boolean[] = [];
+  const game = { updateSettings, send(m: ClientMsg) {
+    if (m.t !== 'rtc') return;
+    const packet = m.data as Packet;
+    if (packet.kind === 'ready') ready.push(packet.sending!);
+    sent.push(packet);
+  } };
   const voice = new Voice(game, {
     capture,
     connect() {
@@ -77,10 +89,10 @@ function seat(id: string) {
       peers.push(pc);
       return pc as unknown as RTCPeerConnection;
     },
-    play: () => ({ position: vi.fn(), dispose }),
+    play,
   });
   const receive = (packet: Packet) => voice.signal(id === 'a' ? 'b' : 'a', packet);
-  return { voice, peers, sent, stop, dispose, receive, updateSettings, capture, track };
+  return { voice, peers, sent, stop, dispose, receive, updateSettings, capture, track, play, ready };
 }
 
 afterEach(() => {
@@ -113,14 +125,14 @@ test('insecure LAN: no randomUUID or mediaDevices, but offers still get a recvon
   voice.leave();
 });
 
-async function pair(aSends = true, bSends = true) {
+async function pair(aSends = true, bSends = true, aView = view('a', 'night'), bView = view('b', 'night')) {
   vi.useFakeTimers();
   const a = seat('a'), b = seat('b');
   a.voice.configure(aSends, true);
   b.voice.configure(bSends, true);
   await vi.advanceTimersByTimeAsync(0);
-  a.voice.update(view('a', 'night'));
-  b.voice.update(view('b', 'night'));
+  a.voice.update(aView);
+  b.voice.update(bView);
   const deliver = () => {
     while (a.sent.length) b.receive(a.sent.shift()!);
     while (b.sent.length) a.receive(b.sent.shift()!);
@@ -128,6 +140,82 @@ async function pair(aSends = true, bSends = true) {
   deliver(); deliver();
   return { a, b, ap: a.peers[0]!, bp: b.peers[0]!, deliver };
 }
+
+test.each(['a', 'b'])('only the living speaker %s transmits across the moot boundary', async id => {
+  const aStatus = id === 'a' ? 'living' : 'banished';
+  const bStatus = id === 'b' ? 'living' : 'banished';
+  const { a, b, deliver } = await pair(true, true, view('a', 'moot', aStatus, bStatus), view('b', 'moot', bStatus, aStatus));
+  const living = id === 'a' ? a : b, wisp = id === 'a' ? b : a;
+  const speaker = living.peers[0]!, listener = wisp.peers[0]!;
+  expect(living.ready).toEqual([true, true]);
+  expect(wisp.ready).toEqual([false, false]);
+  expect(speaker.sending).toBe(true);
+  await speaker.onnegotiationneeded!();
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(speaker.setRemoteDescription).toHaveBeenCalledWith({ type: 'answer', sdp: 'recvonly' });
+  listener.ontrack!({ track: { kind: 'audio' } });
+  // Even an unsolicited incoming track must not reach a living player's mixer.
+  speaker.ontrack!({ track: { kind: 'audio' } });
+  expect(living.play).not.toHaveBeenCalled();
+  expect(wisp.play).toHaveBeenCalledOnce();
+  wisp.voice.configure(false, true);
+  wisp.voice.configure(true, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(wisp.ready).not.toContain(true);
+  expect(listener.addTrack).not.toHaveBeenCalled();
+  expect(listener.addTransceiver).not.toHaveBeenCalled();
+  expect(listener.sender.replaceTrack).not.toHaveBeenCalled();
+  for (const seat of [living, wisp]) seat.voice.event({ kind: 'phase', phase: 'night', day: 1 });
+  expect(speaker.close).toHaveBeenCalledOnce();
+  expect(listener.close).toHaveBeenCalledOnce();
+  expect(wisp.dispose).toHaveBeenCalledOnce();
+  a.voice.update(view('a', 'night', aStatus, bStatus));
+  b.voice.update(view('b', 'night', bStatus, aStatus));
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(a.peers).toHaveLength(1);
+  expect(b.peers).toHaveLength(1);
+  a.voice.leave(); b.voice.leave();
+});
+
+test('the shared ending replaces a one-way moot link with a two-way conversation', async () => {
+  const { a, b, ap, bp, deliver } = await pair(true, true, view('a', 'moot', 'snuffed'), view('b', 'moot', 'living', 'snuffed'));
+  a.voice.update(view('a', 'over', 'snuffed'));
+  b.voice.update(view('b', 'over', 'living', 'snuffed'));
+  expect(ap.close).toHaveBeenCalledOnce();
+  expect(bp.close).toHaveBeenCalledOnce();
+  deliver(); deliver();
+  const ghost = a.peers[1]!, speaker = b.peers[1]!;
+  await ghost.onnegotiationneeded!();
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ghost.addTrack).toHaveBeenCalledOnce();
+  expect(speaker.addTrack).toHaveBeenCalledOnce();
+  speaker.ontrack!({ track: { kind: 'audio' } });
+  expect(b.play).toHaveBeenCalledOnce();
+  a.voice.leave(); b.voice.leave();
+});
+
+test('a verdict cuts off a banished speaker before the night view, even during capture', async () => {
+  const { a, b, ap, bp } = await pair(true, true, view('a', 'moot'), view('b', 'moot'));
+  ap.ontrack!({ track: { kind: 'audio' } });
+  a.voice.configure(false, true);
+  a.voice.configure(true, true);
+  for (const seat of [a, b]) seat.voice.event({ kind: 'verdict', banished: 'b', side: 'fen' });
+  expect(a.dispose).toHaveBeenCalledOnce();
+  expect(ap.close).toHaveBeenCalledOnce();
+  expect(bp.close).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(a.sent.at(-1)!.kind).toBe('bye');
+  a.voice.update(view('a', 'night', 'living', 'banished'));
+  b.voice.update(view('b', 'night', 'banished'));
+  expect(vi.getTimerCount()).toBe(0);
+  a.voice.leave(); b.voice.leave();
+});
 
 test('simultaneous offers: only the polite end rolls back; the other ignores colliding ICE', async () => {
   const { a, b, ap, bp, deliver } = await pair();

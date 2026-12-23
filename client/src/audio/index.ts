@@ -133,8 +133,7 @@ export const createAudio: CreateAudio = (game, camera) => {
         break;
       case 'rtc': voice?.signal(msg.from, msg.data); break;
       case 'event':
-        // Do not wait for the next position snapshot to leave the living.
-        if (msg.event.kind === 'snuffed-you') voice?.clear();
+        voice?.event(msg.event);
         village?.event(msg.event);
         break;
       case 'welcome': leave(); break;

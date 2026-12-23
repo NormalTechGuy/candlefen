@@ -145,29 +145,25 @@ export const createUi: CreateUi = (game, root) => {
 
   function dismiss() {
     clearTimeout(guideTimer);
+    if (guideId) seen.add(guideId);
     guideId = null;
     guide.replaceChildren();
   }
 
   function teach() {
     if (!view || !active() || dialog || lost || showRole || held) return;
-    const wisp = view.self.status !== 'living';
-    if (view.phase === 'night' && !wisp) {
-      if (view.self.side !== 'fen') return;
-    } else if (!teaching) return;
-    const next = lessonFor(seen, view.phase, wisp, game.focus, vote, view.self.evidence.length > 0);
+    if (!teaching && !(view.phase === 'night' && view.self.status === 'living' && view.self.side === 'fen')) return;
+    const next = lessonFor(seen, view, game.focus, vote, game.settings.fov, innerWidth / innerHeight);
+    if (next === guideId) return;
+    dismiss();
     if (!next) return;
-    if (next === 'shelter' && guideId === 'night') return;
     if (next === 'night' || next === 'shelter') {
       try { localStorage.setItem(safetyStorage, next); } catch { /* The session still tracks seen lessons. */ }
     }
-    if (guideId && (next === 'walk' || guideId === 'show' && next === 'vote' && view.self.evidence.length > 0)) return;
-    dismiss();
-    seen.add(next);
     guideId = next;
     guide.append(el('span', '', lessonText(next, game.settings.keys)), el('kbd', '', '⌫'));
     guide.title = 'Backspace to dismiss';
-    guideTimer = window.setTimeout(dismiss, 8500);
+    guideTimer = window.setTimeout(dismiss, vote ? 5200 : 8500);
   }
 
   function render() {

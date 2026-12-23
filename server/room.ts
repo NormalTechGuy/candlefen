@@ -3,7 +3,7 @@ import { INPUT_DT, MAX_SEATS, MIN_SEATS, REJOIN_GRACE_SECONDS } from '../shared/
 import type { ClientMsg, MoveInput, ServerMsg } from '../shared/protocol.ts';
 import { act, createRound } from '../shared/rules.ts';
 import type { Round } from '../shared/rules.ts';
-import { Bot, simulate } from './bots.ts';
+import { Bot, BotSpeech, simulate } from './bots.ts';
 import { decode } from './messages.ts';
 import { channel, viewFor } from './view.ts';
 import type { BotTable } from './bots.ts';
@@ -62,6 +62,7 @@ class Room implements BotTable {
   round: Round | null = null;
   roundNumber = 0;
   bots: (Bot | null)[] = [];
+  readonly speech = new BotSpeech();
   emptySince = Infinity;
   private serial = 0;
   private handoverAt = Infinity;
@@ -222,7 +223,8 @@ class Room implements BotTable {
       case 'chat': this.chat(i, msg.text.trim()); break;
       case 'rtc': {
         const j = this.roster.findIndex(m => m.id === msg.to);
-        if (j >= 0 && i !== j && channel(this.round, i, j)) {
+        // Listening to the moot is one-way for wisps; negotiation still needs replies.
+        if (j >= 0 && i !== j && (this.round?.phase === 'moot' || channel(this.round, i, j))) {
           this.roster[j]!.peer?.send({ t: 'rtc', from: member.id, data: msg.data });
         }
         break;
@@ -244,7 +246,10 @@ class Room implements BotTable {
     const dt = (now - this.clock) * speed;
     this.clock = now;
     this.expire(now);
-    if (!this.round || this.round.outcome) return;
+    if (!this.round || this.round.outcome) {
+      this.speech.time += dt;
+      return;
+    }
     simulate(this, dt, this.chat);
     this.events();
   }

@@ -102,7 +102,9 @@ export function chat(game: Game, open: () => void, close: () => void) {
     },
     push(message: Extract<ServerMsg, { t: 'chat' }>, view: View) {
       const speaker = view.players.find(p => p.id === message.from)?.name ?? 'Visitor';
-      history.append({ speaker, channel: channels[message.channel], text: message.text });
+      // A wisp can overhear the living moot. Receiving it never changes the reply channel.
+      const channel = message.channel === 'moot' && view.self.status !== 'living' ? 'Moot (living)' : channels[message.channel];
+      history.append({ speaker, channel, text: message.text });
       const line = history.preview!;
       const heading = el('div');
       heading.append(el('span', 'muted', `${line.channel} · `), el('bdi', '', line.speaker));

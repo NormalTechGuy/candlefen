@@ -180,7 +180,7 @@ export class Controller {
     }
     this.camera.position.set(pos.x, height + this.bob * 0.022 * Math.sin(this.stride * 2), pos.z);
     this.camera.rotation.set(this.pitch, this.yaw, roll, 'YXZ');
-    this.focus = chooseFocus(view, this.camera.position, this.yaw, this.pitch);
+    this.focus = chooseFocus(view, this.camera.position, this.yaw, this.pitch, this.working);
     if (this.focus?.kind !== 'errand') this.stopWorking();
   }
 

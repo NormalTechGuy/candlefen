@@ -95,7 +95,7 @@ export interface SelfView {
   hunt:
     | { target: PlayerId; state: 'ready' | 'far' | 'lantern' | 'lamp' }
     /** Nobody is in range: a rough, occasional direction to the nearest Fenfolk, never who or how far. */
-    | { state: 'distant'; heading: number }
+    | { state: 'distant'; heading: number; /** Seconds since this direction was true. */ age: number }
     | null;
   snuffUsed: boolean;
   flickerUsed: boolean;
@@ -150,6 +150,7 @@ export type ServerMsg =
   | { t: 'welcome'; id: PlayerId; room: string; token: string }
   | View
   | { t: 'event'; event: GameEvent }
+  /** Wisps also receive what the living say in the moot, as 'moot'. The living never receive 'wisp'. */
   | { t: 'chat'; from: PlayerId; text: string; channel: 'near' | 'moot' | 'wisp' | 'lobby' }
   | { t: 'rtc'; from: PlayerId; data: unknown }
   | { t: 'error'; code: 'no-room' | 'room-full' | 'in-progress' | 'bad-message' | 'not-allowed'; text: string };

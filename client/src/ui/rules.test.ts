@@ -4,7 +4,8 @@ import { LAMPS } from '../../../shared/layout.ts';
 import { EMBER_COST } from '../../../shared/constants.ts';
 import { mootAccess } from './moot.ts';
 import { ChatHistory } from './chat.ts';
-import { ballotRows, bellText, dawnHint, evidenceText, huntText, lampActions, lessonFor, pickupText, rebind, safety, wispGoal } from './rules.ts';
+import { ballotRows, bellText, dawnHint, evidenceText, huntText, lampActions, lessonFor, lessonText, pickupText, rebind, safety, wispGoal, wispHint } from './rules.ts';
+import type { Lesson } from './rules.ts';
 
 test('protection follows the actual lit radius, then the wearer’s own oil and switch', () => {
   const lamp = LAMPS[0]!;
@@ -20,7 +21,8 @@ test('protection follows the actual lit radius, then the wearer’s own oil and 
 test('hunt reports protection and reach without naming a target or suggesting a second snuff', () => {
   const target = 'a secret name';
   expect(huntText(null, false)).toBe('Listen for someone alone in the dark.');
-  expect(huntText({ state: 'distant', heading: -Math.PI / 4 }, false)).toBe('Footsteps, north-east.');
+  expect(huntText({ state: 'distant', heading: -Math.PI / 4, age: 5.99 }, false)).toBe('Footsteps, north-east');
+  expect(huntText({ state: 'distant', heading: -Math.PI / 4, age: 6 }, false)).toBe('Footsteps, north-east · fading');
   expect(huntText({ target, state: 'lamp' }, false)).toBe('They stand in lamplight.');
   expect(huntText({ target, state: 'lantern' }, false)).toBe('Their lantern protects them. Wait for it to fail.');
   expect(huntText({ target, state: 'far' }, false)).toBe('Someone is near. Get closer.');
@@ -64,14 +66,23 @@ test('the early bell waits for an outside errand and the countdown replaces the 
 });
 
 test('wisps know which lamp action is possible and what stops each one', () => {
-  const self = { embers: EMBER_COST, breathsLeft: 1, flickerUsed: false };
-  expect(lampActions('night', false, self)).toEqual({ action: 'Kindle', flicker: 'Lamp is dark', breath: '' });
-  expect(lampActions('night', true, self)).toEqual({ action: 'Draw', flicker: '', breath: '' });
+  const self = { embers: EMBER_COST, breathsLeft: 1, flickerUsed: false, side: 'fen' as const };
+  expect(lampActions('night', false, self)).toEqual({ action: 'Relight lamp', flicker: 'Lamp is dark', breath: '', caution: '' });
+  expect(lampActions('night', true, self)).toEqual({ action: 'Drain lamp · removes its shelter', flicker: '', breath: '', caution: 'This harms the living' });
+  expect(lampActions('night', true, { ...self, side: 'hollow' }).caution).toBe('');
   expect(lampActions('night', true, { ...self, breathsLeft: 0, flickerUsed: true })).toMatchObject({ flicker: 'Used tonight', breath: 'No breaths left' });
   expect(lampActions('night', true, { ...self, embers: EMBER_COST - 1 }).breath).toBe('Need 1 more ember');
   expect(lampActions('day', true, self).breath).toBe('Night only');
   expect(wispGoal('fen')).toContain('keep lamps alive');
   expect(wispGoal('hollow')).toContain('put lamps out');
+});
+
+test('enough embers replace gathering directions but cannot buy a spent breath', () => {
+  const full = { embers: EMBER_COST, breathsLeft: 0 };
+  expect(wispHint('moot', { ...full, embers: EMBER_COST - 1 })).toBe('Gather embers while they talk');
+  for (const phase of ['day', 'moot'] as const) expect(wispHint(phase, full)).toBe('Breath ready. Use it on a lamp tonight.');
+  expect(wispHint('night', { ...full, breathsLeft: 1 })).toBe('Breath ready. Find a lamp.');
+  expect(wispHint('night', full)).toBe('No breaths left tonight');
 });
 
 test('an owned trace cannot be confused with a different searched spot', () => {
@@ -116,18 +127,104 @@ test('traces are legible and bearings follow positive yaw to the left', () => {
     .toBe('Beeswax · Boardwalk · Day 4. Footprints led east.');
 });
 
-test('guidance prioritises traces, moves from looking to evidence to ballots, and retires seen lessons', () => {
-  expect(lessonFor(new Set(), 'day', false, { kind: 'trace', id: 't' }, false, false)).toBe('trace');
-  expect(lessonFor(new Set(), 'moot', false, null, false, true)).toBe('moot');
-  expect(lessonFor(new Set(['moot']), 'moot', false, null, true, true)).toBe('show');
-  expect(lessonFor(new Set(['show']), 'moot', false, null, true, true)).toBe('vote');
-  expect(lessonFor(new Set(['show', 'vote']), 'moot', false, null, true, true)).toBeNull();
-  expect(lessonFor(new Set(), 'night', true, null, false, false)).toBe('wisp');
+const keys = { forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD', run: 'ShiftLeft',
+  chat: 'KeyT', role: 'KeyR', menu: 'KeyM', interact: 'KeyE', lantern: 'KeyF' };
+
+function lessonView(): Parameters<typeof lessonFor>[1] {
+  const pos = { x: 0, z: 0, yaw: 0, moving: false };
+  return {
+    phase: 'day', litLamps: [], embers: [], shown: [],
+    players: [{ id: 'a', name: 'Elm', seat: 0, bot: false, connected: true, status: 'living', pos, lantern: false, working: false }],
+    self: { id: 'a', x: 0, z: 0, side: 'fen', status: 'living', errand: { place: 'chandlery', done: false, progress: 0 },
+      evidence: [], residue: [], embers: 0 },
+  };
+}
+
+test('guidance follows movement, prioritises nearby traces and explains the first residue', () => {
+  const view = lessonView();
+  const seen = new Set<Lesson>();
+  const next = () => lessonFor(seen, view, null, false, 72, 16 / 9);
+  expect(next()).toBe('walk');
+  view.players[0]!.pos!.moving = true;
+  expect(next()).toBe('run');
+  expect(lessonText('run', { ...keys, run: 'KeyG' })).toBe('Hold G to run. Follow the boardwalks.');
+  view.self.residue.push('beeswax');
+  expect(lessonFor(seen, view, { kind: 'trace', id: 't' }, false, 72, 16 / 9)).toBe('trace');
+  expect(next()).toBe('residue');
+  expect(lessonText('residue', keys)).toBe('Places leave residue on you. A killer’s residue is left in the trace.');
+  seen.add('residue');
+  view.self.x = -31;
+  view.self.z = -20;
+  seen.add('walk');
+  expect(next()).toBeNull();
+});
+
+test('moot lessons go from looking to evidence to ballots; public evidence also prompts comparison', () => {
+  const view = lessonView();
+  view.phase = 'moot';
+  const seen = new Set<Lesson>();
+  const next = () => lessonFor(seen, view, null, true, 72, 16 / 9);
+  expect(lessonFor(seen, view, null, false, 72, 16 / 9)).toBe('moot');
+  expect(next()).toBe('vote');
+  const evidence = { id: 't', heading: 0, residue: 'beeswax' as const, foundAt: 'boardwalk' as const, day: 1 };
+  view.self.evidence.push(evidence);
+  expect(next()).toBe('show');
+  seen.add('show');
+  view.self.evidence.pop();
+  view.shown.push({ by: 'a', evidence });
+  expect(next()).toBe('compare');
+  expect(lessonText('compare', keys)).toBe('Who visited that place? Compare residue, footprints and notches.');
+  seen.add('compare');
+  expect(next()).toBe('vote');
+  seen.add('vote');
+  expect(next()).toBe('empty');
+  expect(lessonText('empty', keys)).toBe('Choose the empty chair to banish nobody.');
+  seen.add('empty');
+  expect(next()).toBeNull();
+});
+
+test('only a living Hollow sharing a lit ring with a living neighbour gets the burn lesson', () => {
+  const view = lessonView();
+  view.phase = 'night';
+  const lamp = LAMPS[0]!;
+  view.self.x = lamp.x;
+  view.self.z = lamp.z;
+  view.litLamps.push(lamp.id);
+  const neighbour = { ...view.players[0]!, id: 'b', pos: { ...lamp, yaw: 0, moving: false } };
+  view.players.push(neighbour);
+  const seen = new Set<Lesson>(['night', 'shelter']);
+  const next = () => lessonFor(seen, view, null, false, 72, 16 / 9);
+  expect(next()).toBeNull();
+  view.self.side = 'hollow';
+  expect(next()).toBe('burn');
+  expect(lessonText('burn', keys)).toBe('Your presence burns this lamp down too.');
+  neighbour.status = 'snuffed';
+  expect(next()).toBeNull();
+  neighbour.status = 'living';
+  neighbour.pos.x += 6;
+  expect(next()).toBeNull();
+  neighbour.pos.x = lamp.x;
+  view.litLamps.pop();
+  expect(next()).toBeNull();
+});
+
+test('wisps learn to fly first, then gather an ember in sight, never in the read-only panel', () => {
+  const view = lessonView();
+  view.self.status = 'snuffed';
+  view.phase = 'moot';
+  const seen = new Set<Lesson>();
+  const next = () => lessonFor(seen, view, null, false, 72, 16 / 9);
+  expect(next()).toBe('wisp');
+  seen.add('wisp');
+  view.embers.push({ id: 'spark', x: 0, z: 10 });
+  expect(next()).toBeNull();
+  view.players[0]!.pos!.yaw = Math.PI;
+  expect(next()).toBe('ember');
+  expect(lessonText('ember', keys)).toBe('Fly through embers to gather them.');
+  expect(lessonFor(seen, view, null, true, 72, 16 / 9)).toBeNull();
 });
 
 test('conflicts do not steal another action; Esc remains a way out after rebinding', () => {
-  const keys = { forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD', run: 'ShiftLeft',
-    chat: 'KeyT', role: 'KeyR', menu: 'KeyM', interact: 'KeyE', lantern: 'KeyF' };
   expect(rebind(keys, 'chat', 'KeyE')).toContain('Interact');
   expect(rebind(keys, 'role', 'Escape')).toContain('menu');
   expect(rebind(keys, 'menu', 'Escape')).toMatchObject({ menu: 'Escape' });

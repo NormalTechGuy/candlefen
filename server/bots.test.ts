@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { BREATHS_PER_NIGHT, EMBER_COST, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, LAMP_RADIUS, PHASE_SECONDS } from '../shared/constants.ts';
 import { LAMPS, PLACES, placeAt } from '../shared/layout.ts';
 import { advance, createRound, distanceSq } from '../shared/rules.ts';
-import { Bot, simulate } from './bots.ts';
+import { Bot, BotSpeech, simulate } from './bots.ts';
 import type { BotTable } from './bots.ts';
 import { channel, viewFor } from './view.ts';
 
@@ -16,6 +16,7 @@ function village(seats: number, trial: number) {
   }));
   const round = createRound(roster.map(s => s.id), seed);
   const table: BotTable = { seats, tick: 0, host: roster[0]!.id, roster, round, roundNumber: 1,
+    speech: new BotSpeech(),
     bots: roster.map((_, i) => new Bot(seed ^ Math.imul(i + 1, 0x19cd57a1))) };
   const lines: string[] = [];
   function chat(i: number, text: string) {
@@ -66,6 +67,42 @@ test.each([5, 7, 10])(`%i seats: ${trials} seeded villages reach a verdict or da
     expect(median).toBeLessThanOrEqual(14);
   }
 }, 60000);
+
+test('a room suppresses both exact lines and reused patterns for three minutes', () => {
+  const room = new BotSpeech();
+  expect(room.allow('Where did you go, Sedge?', 'Where did you go, {}?')).toBe(true);
+  room.time = 179;
+  expect(room.allow('Where did you go, Fallow?', 'Where did you go, {}?')).toBe(false);
+  expect(room.allow('Where did you go, Sedge?')).toBe(false);
+  expect(new BotSpeech().allow('Where did you go, Sedge?')).toBe(true);
+  room.time = 180;
+  expect(room.allow('Where did you go, Fallow?', 'Where did you go, {}?')).toBe(true);
+});
+
+test('no moot repeats a line or reuses a question with a different name across 50 seeded rounds', () => {
+  let mootsWithSpeech = 0;
+  for (let trial = 1; trial <= 50; trial++) {
+    const { table, round, chat } = village(5 + trial % 6, trial);
+    const patterns = new Set<string>();
+    let day = 0;
+    function listen(i: number, text: string) {
+      if (round.phase === 'moot') {
+        if (day !== round.day) {
+          patterns.clear();
+          mootsWithSpeech++;
+          day = round.day;
+        }
+        const pattern = text.replace(/Villager \d+/g, 'name').replace(/\d+/g, 'number');
+        expect(patterns.has(pattern), `trial ${trial}, day ${day}: ${text}`).toBe(false);
+        patterns.add(pattern);
+      }
+      chat(i, text);
+    }
+    for (let s = 0; s < 3600 && !round.outcome; s++) simulate(table, 1, listen);
+    expect(round.outcome).not.toBeNull();
+  }
+  expect(mootsWithSpeech).toBeGreaterThan(50);
+});
 
 test('workers share a station without standing on a human, visit other workplaces and gather before the deadline', () => {
   const { table, round, chat } = village(7, 9);

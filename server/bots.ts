@@ -27,21 +27,51 @@ const workSpots = workplaces.map(place => {
   }));
 });
 
-function testimony(seat: number, place: string, count: number): string {
-  const tally = count === 0 ? 'no notches' : count === 1 ? 'one notch' : `${count} notches`;
-  switch (seat) {
-    case 0: return `${place}: I counted ${tally}.`;
-    case 1: return `I saw ${tally} at ${place}.`;
-    case 2: return `Who worked at ${place}? I found ${tally} when I passed.`;
-    case 3: return `My tally for ${place} was ${count}.`;
-    case 4: return `${place} had ${tally} on the workbench.`;
-    case 5: return `I checked ${place} myself. Count was ${count}.`;
-    case 6: return `Mark this down for ${place}: ${tally}.`;
-    case 7: return `Did anyone else check ${place}? I found ${tally}.`;
-    case 8: return `Last I looked at ${place}, I made it ${count}.`;
-    default: return `I ran a thumb along the bench at ${place}. Felt ${tally}.`;
+type Say = (text: string, template?: string) => void;
+
+/** Shared by all the room's bot seats, including temporary stand-ins. */
+export class BotSpeech {
+  time = 0;
+  private recent = new Map<string, number>();
+
+  allow(text: string, template = text): boolean {
+    // Insertion order is expiry order. Only spoken lines enter the history.
+    for (const [line, expiry] of this.recent) {
+      if (expiry > this.time) break;
+      this.recent.delete(line);
+    }
+    if (this.recent.has(text) || this.recent.has(template)) return false;
+    const expiry = this.time + 180;
+    this.recent.set(text, expiry);
+    if (template !== text) this.recent.set(template, expiry);
+    return true;
   }
 }
+
+function mention(say: Say, template: string, detail: string): void {
+  say(template.replace('{}', () => detail), template);
+}
+
+const reports = [
+  '{place}: I counted {tally}.',
+  'I saw {tally} at {place}.',
+  'Who worked at {place}? I found {tally} when I passed.',
+  'My tally for {place} was {count}.',
+  '{place} had {tally} on the workbench.',
+  'I checked {place} myself. Count was {count}.',
+  'Mark this down for {place}: {tally}.',
+  'Did anyone else check {place}? I found {tally}.',
+  'Last I looked at {place}, I made it {count}.',
+  'I ran a thumb along the bench at {place}. Felt {tally}.',
+  '{tally} at {place}, unless someone came behind me.',
+  'Can anyone account for {tally} at {place}?',
+  'Before I left {place} I checked twice. Still {tally}.',
+  'If we’re counting hands at {place}, I make it {count}.',
+  'The marks at {place} add up to {count}. Who was there?',
+];
+
+const smears = ['Found {} in the wet prints.', 'Who tracked {} onto the boards?',
+  'That smear in the heel mark was {}.', 'Look here. Bits of {} in the tread.'];
 
 function occupied(view: View, point: Point): boolean {
   for (const p of view.players) {
@@ -99,6 +129,7 @@ export class Bot {
   private work = '';
   private visit: PlaceId | null = null;
   private report = '';
+  private reportStyle = '';
   private reply: Reply | null = null;
   private shelter: string | null = null;
   private arrived = false;
@@ -134,14 +165,14 @@ export class Bot {
     this.reply = { phase, when: remaining - 2, question };
   }
 
-  private answer(view: View, say: (text: string) => void): void {
+  private answer(view: View, say: Say): void {
     const reply = this.reply;
     if (!reply || reply.phase !== view.phase || reply.when < view.remaining!) return;
     this.reply = null;
-    if (/wax|notch|check|mark/.test(reply.question) && this.report) say(this.report);
+    if (/wax|notch|check|mark/.test(reply.question) && this.report) say(this.report, this.reportStyle);
     else if (/where|saw|work|errand|alibi/.test(reply.question) && this.work) {
-      say(pick(this, [`I worked at ${this.work}. Count the marks.`, `${this.work}. Ask who else was there.`,
-        `I left my notch at ${this.work}.`]));
+      mention(say, pick(this, ['I worked at {}. Count the marks.', '{}. Ask who else was there.',
+        'I left my notch at {}.', 'My hands were busy at {}.', 'Check the bench at {}. One mark is mine.']), this.work);
     } else if (/trace|proof|print|evidence/.test(reply.question)) {
       if (view.self.evidence.length) say('I lifted prints. Let me lay them out.');
       else if (view.shown.some(item => item.by === view.self.id)) say('My find is on the table. Look at the tracks.');
@@ -172,7 +203,7 @@ export class Bot {
     }
   }
 
-  private day(view: View, send: (a: Action) => void, say: (text: string) => void): void {
+  private day(view: View, send: (a: Action) => void, say: Say): void {
     const { self, remaining, traces, notches } = view;
     const errand = self.errand!;
     const place = places.get(errand.place)!;
@@ -183,7 +214,8 @@ export class Bot {
         if (!working) send({ t: 'errand', active: true });
         if (!this.called && errand.progress === 0 && random(this) < 0.35) {
           say(pick(this, ['A hand with the wicks?', 'Keep an eye on the door.', 'Mind the loose planks.',
-            'Who else drew this errand?', 'Keep a tally. Someone will ask.']));
+            'Who else drew this errand?', 'Keep a tally. Someone will ask.', 'Has anyone checked the other door?',
+            'If you see me here, remember it.', 'Stay a moment. I need a witness.']));
           this.called = true;
         }
       } else {
@@ -224,22 +256,27 @@ export class Bot {
         return;
       }
       const name = places.get(this.visit)!.name;
-      this.report = testimony(this.seat, name, notches.count);
+      const count = notches.count;
+      const tally = count === 0 ? 'no notches' : count === 1 ? 'one notch' : `${count} notches`;
+      this.reportStyle = reports[(this.seat + (view.day - 1) * 5) % reports.length]!;
+      this.report = this.reportStyle.replace('{place}', name).replace('{tally}', tally).replace('{count}', String(count));
       this.visit = null;
-      if (random(this) < 0.55) say(this.report);
+      if (random(this) < 0.55) say(this.report, this.reportStyle);
     }
     if (notches) this.goal = beside(view, this.seat, places.get(notches.place)!.station!);
   }
 
-  private moot(view: View, send: (a: Action) => void, say: (text: string) => void): void {
+  private moot(view: View, send: (a: Action) => void, say: Say): void {
     const { self, players, ballots, shown, remaining } = view;
     const hollow = self.side === 'hollow';
     const evidence = self.evidence[0];
     if (remaining! <= this.shareAt) {
       if (evidence && (!hollow || random(this) < 0.24)) {
         send({ t: 'show-evidence', id: evidence.id });
-        if (random(this) < 0.5) say(`Found ${evidence.residue.replace('-', ' ')} in the wet prints.`);
-      } else if (this.report && random(this) < 0.23) say(this.report);
+        if (random(this) < 0.5) {
+          mention(say, smears[(this.seat + view.day) % smears.length]!, evidence.residue.replace('-', ' '));
+        }
+      } else if (this.report && random(this) < 0.23) say(this.report, this.reportStyle);
       this.shareAt = -1;
     }
     if (remaining! > this.voteAt || ballots[self.id]) return;
@@ -263,18 +300,20 @@ export class Bot {
     const threshold = 1.3 + Math.max(0, players.length - 6) * 0.08;
     if (suspect && ((best > threshold && random(this) > 0.15) || random(this) < (hollow ? 0.65 : 0.1))) {
       send({ t: 'vote', ballot: suspect.id });
-      if (random(this) < 0.48) say(pick(this, [
-        `Where did you go, ${suspect.name}?`, `I don't trust ${suspect.name}.`, `${suspect.name}, who saw you?`,
-        `${suspect.name}, where's your notch?`, `What proof have you got, ${suspect.name}?`,
-      ]));
+      if (random(this) < 0.48) mention(say, pick(this, [
+        'Where did you go, {}?', "I don't trust {}.", '{}, who saw you?',
+        "{}, where's your notch?", 'What proof have you got, {}?', 'Who can speak for {}?',
+        '{}, what did you find on the walk?', 'I want to hear from {} before the bell.',
+      ]), suspect.name);
     } else {
       send({ t: 'vote', ballot: 'empty-chair' });
       if (random(this) < 0.11) say(pick(this, ['Too thin a thread.', 'Not on a guess.', 'Let the chair take it.',
-        'Two tracks can cross.', 'A name needs more than a hunch.']));
+        'Two tracks can cross.', 'A name needs more than a hunch.', 'We still have too many stories.',
+        'I won’t send someone out on that alone.']));
     }
   }
 
-  private night(view: View, send: (a: Action) => void, say: (text: string) => void): void {
+  private night(view: View, send: (a: Action) => void, say: Say): void {
     const { self, players, remaining, litLamps } = view;
     const hunting = self.side === 'hollow' && !self.snuffUsed;
     const me = players[this.seat]!;
@@ -306,7 +345,9 @@ export class Bot {
       this.shelter = null;
       this.leaveAt = remaining! - (this.careless ? 3 : 1);
       if (!this.called && close) {
-        say(pick(this, ['Gone out! Move!', 'Which way to the next light?', 'I thought that one would hold.']));
+        say(pick(this, ['Gone out! Move!', 'Which way to the next light?', 'I thought that one would hold.',
+          'No flame left here.', 'Stay close. I can barely see the edge.', 'Light a wick, quick!',
+          'That was our last bit of light.', 'Who’s still beside me?']));
         this.called = true;
       }
     }
@@ -392,11 +433,11 @@ export class Bot {
     }
   }
 
-  think(view: View, send: (a: Action) => void, chat: (text: string) => void): number {
-    const say = (text: string) => {
+  think(view: View, send: (a: Action) => void, chat: Say): number {
+    const say: Say = (text, template) => {
       if (this.spoken.has(text)) return;
       this.spoken.add(text);
-      chat(text);
+      chat(text, template);
     };
     const { self, phase } = view;
     const wisp = self.status !== 'living';
@@ -448,6 +489,7 @@ export class Bot {
 
 export interface BotTable extends Table {
   bots: (Bot | null)[];
+  readonly speech: BotSpeech;
 }
 
 /** Slice at decision boundaries so accelerated clocks and ordinary play share the same simulation. */
@@ -463,7 +505,9 @@ export function simulate(table: BotTable, seconds: number, chat: (seat: number, 
       const p = r.players[i]!;
       if (bot.phase !== r.phase || before + 1e-8 >= bot.nextThink) {
         bot.used = bot.planned = 0;
-        bot.nextThink = before + bot.think(viewFor(table, i), a => act(r, p, a), text => chat(i, text));
+        bot.nextThink = before + bot.think(viewFor(table, i), a => act(r, p, a), (text, template) => {
+          if (table.speech.allow(text, template)) chat(i, text);
+        });
       }
     }
     // Everyone decides from the same instant before any queued footsteps are spent.
@@ -483,6 +527,7 @@ export function simulate(table: BotTable, seconds: number, chat: (seat: number, 
     }
     const eventIndex = r.events.length;
     advance(r, dt);
+    table.speech.time += dt;
     for (let i = eventIndex; i < r.events.length; i++) {
       const { event } = r.events[i]!;
       if (event.kind === 'dawn') for (const bot of table.bots) bot?.dawn(event);

@@ -1,16 +1,19 @@
 import { EYE_HEIGHT, VOICE_RANGE } from '../../../shared/constants.ts';
 import { wallBetween } from '../../../shared/layout.ts';
-import type { PlayerView, View } from '../../../shared/protocol.ts';
+import type { GameEvent, PlayerView, View } from '../../../shared/protocol.ts';
 import type { Game } from '../contracts.ts';
 
 // Only the server's copy of a position determines eligibility. In particular, a
 // missing position during the night is indistinguishable from being far away.
-export function route(view: View, other: PlayerView): 'clear' | 'near' | null {
+export function route(view: View, other: PlayerView): 'clear' | 'near' | 'send' | 'receive' | null {
   const { phase, self } = view;
   if (other.id === self.id || other.bot || !other.connected) return null;
   if (phase === 'lobby' || phase === 'over') return 'clear';
   const living = self.status === 'living';
-  if (living !== (other.status === 'living')) return null;
+  if (living !== (other.status === 'living')) {
+    if (phase !== 'moot') return null;
+    return living ? 'send' : 'receive';
+  }
   if (!living || phase === 'moot') return 'clear';
   const p = other.pos;
   return p && (p.x - self.x) ** 2 + (p.z - self.z) ** 2 <= VOICE_RANGE ** 2 ? 'near' : null;
@@ -126,7 +129,7 @@ class Link {
   private ignoring = false;
 
   constructor(private game: Pick<Game, 'send'>, private devices: Devices, private stream: MediaStream | undefined,
-    private view: View, private player: PlayerView) {
+    private view: View, private player: PlayerView, readonly direction: 'send' | 'receive' | 'both') {
     this.start();
   }
 
@@ -205,13 +208,14 @@ class Link {
     if (typeof signal.key !== 'string' || !signal.key || (signal.reply && signal.reply !== this.key)) return;
     if (signal.kind === 'ready') {
       if (!signal.reply) this.send({ kind: 'ready', key: this.key, reply: signal.key, sending: !!this.stream });
-      if (!this.stream && !signal.sending) {
+      const remoteSending = this.direction !== 'send' && signal.sending;
+      if (!this.stream && !remoteSending) {
         this.close();
         return;
       }
       if (this.remote !== signal.key) this.close();
       this.remote = signal.key;
-      this.remoteSending = signal.sending;
+      this.remoteSending = remoteSending;
       if (!this.pc) {
         try { this.open(); } catch { this.retry(); }
       }
@@ -264,7 +268,7 @@ class Link {
       if (pc === this.pc && candidate) this.send({ kind: 'ice', key: this.key, reply: this.remote, candidate: candidate.toJSON() });
     };
     pc.ontrack = ({ track }) => {
-      if (pc !== this.pc || track.kind !== 'audio' || this.received === track) return;
+      if (pc !== this.pc || this.direction === 'send' || track.kind !== 'audio' || this.received === track) return;
       this.received = track;
       this.playback?.dispose();
       this.playback = this.devices.play(track);
@@ -286,7 +290,10 @@ class Link {
   }
 
   private attach(pc: RTCPeerConnection, stream: MediaStream) {
-    this.sender = pc.addTrack(stream.getAudioTracks()[0]!, stream);
+    const track = stream.getAudioTracks()[0]!;
+    this.sender = this.direction === 'send'
+      ? pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] }).sender
+      : pc.addTrack(track, stream);
   }
 }
 
@@ -297,6 +304,7 @@ export class Voice {
   private listening = false;
   private generation = 0;
   private view?: View;
+  private awaitingView = false;
 
   constructor(private game: Pick<Game, 'send' | 'updateSettings'>, private devices: Devices) {}
 
@@ -320,14 +328,39 @@ export class Voice {
           if (generation !== this.generation) return stop(stream);
           this.stream = stream;
           for (const track of stream.getAudioTracks()) track.onended = lost;
-          if (this.view) this.update(this.view);
+          if (this.view && !this.awaitingView) this.update(this.view);
         }, lost);
       }
     }
-    if (this.view) this.update(this.view);
+    if (!this.stream && !this.listening) this.clear();
+    else if (this.view && !this.awaitingView) this.update(this.view);
+  }
+
+  // Events precede the next snapshot. Stop affected streams now, and never
+  // rebuild from pre-verdict statuses if a mic grant arrives in that gap.
+  event(event: GameEvent) {
+    if (event.kind === 'snuffed-you') {
+      this.awaitingView = true;
+      this.clear();
+      return;
+    }
+    if (this.view?.phase !== 'moot') return;
+    if (event.kind !== 'verdict' && (event.kind !== 'phase' || event.phase === 'moot')) return;
+    this.awaitingView = true;
+    const banished = event.kind === 'verdict' ? event.banished : null;
+    if (banished === this.view.self.id || (event.kind === 'phase' && event.phase === 'over')) {
+      this.clear();
+      return;
+    }
+    for (const [id, link] of this.links) {
+      if (link.direction === 'both' && id !== banished) continue;
+      link.dispose();
+      this.links.delete(id);
+    }
   }
 
   update(view: View) {
+    this.awaitingView = false;
     const last = this.view;
     this.view = view;
     if (!this.stream && !this.listening) return this.clear();
@@ -335,13 +368,19 @@ export class Voice {
         (last.phase !== view.phase && (view.phase === 'over' || view.phase === 'lobby' || last.phase === 'lobby')))) this.clear();
     for (let i = 0; i < view.players.length; i++) {
       const p = view.players[i]!;
-      if (!route(view, p)) continue;
+      const path = route(view, p);
+      if (!path) continue;
+      const direction = path === 'send' || path === 'receive' ? path : 'both';
+      // Never hand a wisp's microphone to a living peer, including on a
+      // settings change, retry or re-offer. Other wisps still get the stream.
+      const stream = direction === 'receive' ? undefined : this.stream;
       const link = this.links.get(p.id);
       const old = last?.players[i];
-      if (link && old?.id === p.id && old.status === p.status) link.position(view, p, this.stream);
-      else {
+      if (link && link.direction === direction && old?.id === p.id && old.status === p.status) {
+        link.position(view, p, stream);
+      } else {
         link?.dispose();
-        this.links.set(p.id, new Link(this.game, this.devices, this.stream, view, p));
+        this.links.set(p.id, new Link(this.game, this.devices, stream, view, p, direction));
       }
     }
     for (const [id, link] of this.links) {
@@ -355,7 +394,7 @@ export class Voice {
     this.links.get(from)?.receive(data);
   }
 
-  clear() {
+  private clear() {
     for (const link of this.links.values()) link.dispose();
     this.links.clear();
   }

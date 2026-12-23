@@ -59,7 +59,8 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
    on someone standing in light; anyone else is a shape in the dark. Five lamps are lit at dusk. Each holds
    18 s of shelter and burns down only while a living person stands in its light, Hollow included, so staying
    put spends it and a Hollow may burn one out on purpose. A lamp gutters before it dies.
-7. **Wisps.** The snuffed and the banished become wisps. They fly, see everything, talk only to other wisps,
+7. **Wisps.** The snuffed and the banished become wisps. They fly, see everything, hear the moot, talk only to
+   other wisps,
    and may make one lamp flicker each night. In every phase they gather embers drifting over the fen, and at
    night spend them to kindle a dark lamp or draw from a lit one. The living see only the lamps. Nobody sits out.
 

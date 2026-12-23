@@ -288,6 +288,33 @@ test('the bell needs an uninterrupted living majority after the gathering thresh
   expect(r).toMatchObject({ phase: 'moot', closing: null, remaining: PHASE_SECONDS.moot });
 });
 
+test('arrivals and finished workers stepping out never raise a valid bell countdown', () => {
+  const r = village();
+  const workers = r.players.slice(3);
+  for (const p of workers) {
+    p.z = 9;
+    p.errand!.done = true;
+  }
+  advance(r, GATHER_AFTER_SECONDS);
+  for (let elapsed = 1; elapsed < GATHER_BELL_SECONDS; elapsed++) {
+    workers[elapsed % 2]!.z = elapsed % 4 < 2 ? 3 : 9;
+    advance(r, 1);
+    expect(r.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS - elapsed });
+  }
+  advance(r, 1);
+  expect(r.phase).toBe('moot');
+});
+
+test('an unfinished player leaving cancels the bell even with a majority still inside', () => {
+  const r = village();
+  advance(r, GATHER_AFTER_SECONDS + 2);
+  expect(r.closing?.why).toBe('gathered');
+  r.players[0]!.z = 9;
+  advance(r, 1);
+  expect(r.gathering).toEqual({ inside: 4, living: 5 });
+  expect(r.closing).toBeNull();
+});
+
 test('leaving and returning within one input packet still breaks an uninterrupted gathering', () => {
   const r = village();
   for (const outside of r.players.slice(3)) {
