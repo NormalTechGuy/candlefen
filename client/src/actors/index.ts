@@ -5,6 +5,7 @@ import {
 import type { Material, Object3D, PerspectiveCamera } from 'three';
 import { LANTERN_OIL_SECONDS, MAX_SEATS } from '../../../shared/constants.ts';
 import type { PlayerView, View } from '../../../shared/protocol.ts';
+import { protectedByLamp } from '../../../shared/rules.ts';
 import type { CreateActors } from '../contracts.ts';
 import { flame, haloTexture, hands } from './lantern.ts';
 import { puppet } from './pose.ts';
@@ -251,7 +252,9 @@ export const createActors: CreateActors = (game, scene, camera) => {
         tag.sprite.position.y = spirit ? 2.67 : 1.73 * model.height + (view.phase === 'moot' ? 0.22 : 0.53);
         delta.subVectors(tag.sprite.position, camera.position);
         const distance = delta.length();
-        tag.sprite.visible = distance < 8 && delta.dot(forward) > 0 && view.phase !== 'lobby';
+        // In the dark the living see a shape, not a name: light protects people but also identifies them.
+        const recognised = view.phase !== 'night' || view.self.status !== 'living' || p.lantern || protectedByLamp(view.litLamps, pos);
+        tag.sprite.visible = recognised && distance < 8 && delta.dot(forward) > 0 && view.phase !== 'lobby';
         if (tag.sprite.visible) {
           const size = (0.079 + 0.026 * distance) * game.settings.textScale;
           tag.sprite.scale.set(tag.aspect * size, size, 1);

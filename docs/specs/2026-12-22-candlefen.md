@@ -50,7 +50,8 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
 5. **Moot.** Each living player sets their candle before one suspect, or before the empty chair.
    A strict majority sends that person into the fen and reveals their side. Otherwise nobody goes.
 6. **Lanterns.** Light protects: a Hollow cannot snuff someone standing in a lit lamp's radius. Oil is limited
-   and refills only by day, so staying lit all night is not possible.
+   and refills only by day, so staying lit all night is not possible. At night the living can read a name only
+   on someone standing in light; anyone else is a shape in the dark.
 7. **Wisps.** The snuffed and the banished become wisps. They fly, see everything, talk only to other wisps,
    and may make one lamp flicker each night. Nobody sits out.
 
