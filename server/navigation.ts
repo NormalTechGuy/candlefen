@@ -66,9 +66,9 @@ function route(goal: number): Uint16Array {
 }
 
 /** Plan one second of ordinary inputs. Only the rules apply movement and resolve collisions. */
-export function steer(inputs: MoveInput[], start: Point, goal: Point, run: boolean, wisp: boolean): number {
+export function steer(inputs: MoveInput[], start: Point, goal: Point, run: boolean, wisp: boolean, pace = 1): number {
   let { x, z } = start;
-  const speed = (wisp ? WISP_SPEED : run ? RUN_SPEED : WALK_SPEED) * INPUT_DT;
+  const speed = (wisp ? WISP_SPEED : run ? RUN_SPEED : WALK_SPEED) * INPUT_DT * pace;
   let count = 0;
   const destination = cell(goal.x, goal.z);
   const path = wisp ? null : route(destination);
@@ -90,7 +90,7 @@ export function steer(inputs: MoveInput[], start: Point, goal: Point, run: boole
         const input = inputs[count] ??= { seq: 0, forward: 1, right: 0, run, yaw };
         input.yaw = yaw;
         input.run = run;
-        input.forward = Math.min(1, left / speed);
+        input.forward = pace * Math.min(1, left / speed);
         count++;
       }
       x += dx;

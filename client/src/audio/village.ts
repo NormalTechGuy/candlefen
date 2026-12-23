@@ -1,9 +1,8 @@
 import { LANTERN_OIL_SECONDS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
-import { LAMPS, PLACES, placeAt } from '../../../shared/layout.ts';
+import { LAMPS, PLACES, placeAt, wallBetween } from '../../../shared/layout.ts';
 import type { GameEvent, View } from '../../../shared/protocol.ts';
 import { Score } from './score.ts';
 import { Synth } from './synth.ts';
-import { obstructed } from './voice.ts';
 
 type Point = { x: number; z: number };
 const kiln = PLACES.find(p => p.id === 'peat-kiln')!.station!;
@@ -49,7 +48,7 @@ export class Village {
     node.positionY.value = height;
     node.positionZ.value = p.z;
     const self = this.last?.self;
-    if (self && obstructed(self.x, self.z, p.x, p.z)) {
+    if (self && wallBetween(self, p)) {
       const wall = ctx.createBiquadFilter();
       wall.frequency.value = 1430;
       node.connect(wall).connect(this.out);

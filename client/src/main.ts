@@ -18,9 +18,9 @@ root.dataset.room = room;
 const unoccupied: View = {
   t: 'view', tick: 0, phase: 'lobby', remaining: null, day: 0, seats: MIN_SEATS, host: '', wax: 0,
   waxGoal: waxGoal(MIN_SEATS), players: [], traces: [], litLamps: LAMPS.map(lamp => lamp.id),
-  shown: [], ballots: {}, outcome: null,
+  shown: [], ballots: {}, outcome: null, closing: null, notches: null,
   self: { id: '', side: null, status: 'living', x: 0, z: 0, ackSeq: 0, oil: 0, residue: [],
-    errand: null, evidence: [], canSnuff: null, snuffUsed: false, flickerUsed: false },
+    errand: null, evidence: [], canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false },
 };
 
 function start(context: WebGL2RenderingContext): void {

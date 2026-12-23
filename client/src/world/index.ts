@@ -5,14 +5,14 @@ import {
 } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { LAMP_RADIUS, MIN_SEATS } from '../../../shared/constants.ts';
+import { LAMP_RADIUS, LAMP_WARNING_SECONDS, MIN_SEATS } from '../../../shared/constants.ts';
 import { LAMPS, PLACES, seatPosition, WALLS } from '../../../shared/layout.ts';
 import type { Phase, View } from '../../../shared/protocol.ts';
 import type { CreateWorld, Settings } from '../contracts.ts';
 import { Carving, dice, sin, Skin, surfaces } from './carve.ts';
 import { fen } from './fen.ts';
 import { Finish } from './finish.ts';
-import { chairs, furnish, greatCandle, track } from './furnish.ts';
+import { chairs, furnish, greatCandle, tally, track } from './furnish.ts';
 import type { Glow } from './furnish.ts';
 import { boardwalks, house } from './village.ts';
 
@@ -58,13 +58,13 @@ function floorLight(texture:CanvasTexture,seats:number) {
 }
 
 /** Light the exact protection disc, including plank intersections beyond a doorway. */
-function wetTimber(lamps:Vector3[], field:CanvasTexture) {
+function wetTimber(lamps:Vector3[], field:CanvasTexture, darkness:{value:number}) {
   const material = new MeshPhongMaterial({
     vertexColors:true,map:surfaces(),side:DoubleSide,specular:0x33271f,shininess:29,
   });
   material.onBeforeCompile = shader => {
     shader.uniforms.lamps={value:lamps}; shader.uniforms.work={value:work};
-    shader.uniforms.field={value:field};
+    shader.uniforms.field={value:field}; shader.uniforms.darkness=darkness;
     shader.vertexShader=`varying vec3 timber;\n`+shader.vertexShader.replace('#include <begin_vertex>',`
       #include <begin_vertex>
       vec4 local=vec4(transformed,1.);
@@ -73,28 +73,38 @@ function wetTimber(lamps:Vector3[], field:CanvasTexture) {
       #endif
       timber=(modelMatrix*local).xyz;
     `);
-    shader.fragmentShader=`varying vec3 timber;uniform sampler2D field;uniform vec3 lamps[${lamps.length}];uniform vec2 work[${work.length}];\n`+
+    shader.fragmentShader=`varying vec3 timber;uniform sampler2D field;uniform float darkness;uniform vec3 lamps[${lamps.length}];uniform vec2 work[${work.length}];\n`+
       shader.fragmentShader.replace('#include <opaque_fragment>',`
       vec3 glow=max(vec3(0.),vColor.rgb-vec3(1.1));
-      outgoingLight+=glow*vec3(.65,.55,.45);
       float ground=1.-smoothstep(.035,.22,abs(timber.y));
       vec3 localLight=texture2D(field,vec2(.5)+timber.xz*vec2(10.,-10.)/1024.).rgb;
       float wet=localLight.b*ground;
-      outgoingLight+=localLight.g*(1.-smoothstep(1.36,3.5,timber.y))*vec3(1.,.28,.061)*(diffuseColor.rgb*2.44+.034);
+      // At night the bench inlays and ember spill are not protection cues.
+      float decor=1.-darkness;
+      outgoingLight+=glow*vec3(.65,.55,.45)*mix(1.,.34*(1.-ground),darkness);
+      outgoingLight+=localLight.g*(1.-smoothstep(1.36,3.5,timber.y))*mix(1.,.09*(1.-ground),darkness)*vec3(1.,.28,.061)*(diffuseColor.rgb*2.44+.034);
+      if(decor>0.) for(int i=0;i<${work.length};i++) {
+        vec3 gap=timber-vec3(work[i].x,1.26,work[i].y);
+        float d2=dot(gap,gap);
+        outgoingLight+=diffuseColor.rgb*vec3(1.,.57,.23)*1.27*decor/(1.+d2*d2*.136);
+      }
       for(int i=0;i<${lamps.length};i++) {
         vec3 lamp=lamps[i];
         vec2 delta=timber.xz-lamp.xy;
-        float d=length(delta);
-        float pool=1.-smoothstep(${LAMP_RADIUS}-.21,${LAMP_RADIUS}+.04,d);
-        float ring=1.-smoothstep(.022,.082,abs(d-${LAMP_RADIUS}));
-        float wash=pool*(.33+1.96/(1.+d*d*.37))*(1.-smoothstep(2.1,4.3,timber.y));
-        float twist=sin(dot(delta,vec2(11.,14.)));
-        outgoingLight+=lamp.z*vec3(1.,.51,.154)*(wash*diffuseColor.rgb+ring*ground*(.281+.081*twist));
-      }
-      for(int i=0;i<${work.length};i++) {
-        vec3 gap=timber-vec3(work[i].x,1.26,work[i].y);
-        float d2=dot(gap,gap);
-        outgoingLight+=diffuseColor.rgb*vec3(1.,.57,.23)*1.27/(1.+d2*d2*.136);
+        float d2=dot(delta,delta);
+        if(lamp.z==0. || d2>${(LAMP_RADIUS+.11)**2}) continue;
+        float d=sqrt(d2);
+        // Negative strength is only the cold, collapsing outline of an extinguished wick.
+        float radius=${LAMP_RADIUS}*(lamp.z<0.?-lamp.z:1.);
+        float pool=1.-smoothstep(radius-.21,radius+.025,d);
+        float ring=1.-smoothstep(.038,.097,abs(d-radius));
+        if(lamp.z<0.) {
+          outgoingLight+=vec3(.056,.112,.142)*ground*(-lamp.z)*(ring+.22*pool);
+        } else {
+          float wash=pool*(.33+1.96/(1.+d2*.37))*(1.-smoothstep(2.1,4.3,timber.y));
+          float twist=sin(dot(delta,vec2(11.,14.)));
+          outgoingLight+=vec3(1.,.51,.154)*(lamp.z*wash*diffuseColor.rgb+max(.64,lamp.z)*ring*ground*(.49+.063*twist));
+        }
       }
       float grazing=1.-abs(normalize(cameraPosition-timber).y);
       outgoingLight*=mix(1.,localLight.r,ground*.87)*(1.-wet*.27);
@@ -121,6 +131,7 @@ function coronas(glow:Glow[]) {
       light=(far?vec3(.65,.94,.61):vec3(1.,.424,.086))*wave;
       light*=exp(-.0012*d*d)*smoothstep(.15,1.1,d);
       if(far) {mv.y+=wave*.5; light*=.48+night;}
+      else if(gl_VertexID<${glow.length-1-LAMPS.length} || gl_VertexID==${glow.length-1}) light*=1.-.65*night;
       if(radius<=0.) light=vec3(0.);
       gl_PointSize=max(2.,radius*scale*projectionMatrix[1][1]/max(.1,d));
       gl_Position=projectionMatrix*mv;
@@ -148,7 +159,8 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
   const bake=document.createElement('canvas'); bake.width=bake.height=1024;
   const field=new CanvasTexture(bake);
   floorLight(field,MIN_SEATS);
-  const wood = wetTimber(lamps,field);
+  const darkness={value:0};
+  const wood = wetTimber(lamps,field,darkness);
   const glow:Glow[]=[];
   function build(geometry:BufferGeometry,shadow=true) {
     const mesh = new Mesh(geometry,wood);
@@ -184,7 +196,7 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
     const bulb = new Mesh(glazing,new MeshBasicMaterial());
     bulb.position.set(l.x,0,l.z); root.add(bulb);
     glow.push([l.x,2.06,l.z,2.24]);
-    return {bulb,seconds:0};
+    return {bulb,seconds:0,lit:false,collapse:0};
   });
   glow.push([0,1,0,1.96]);
   const aura = coronas(glow); root.add(aura.points);
@@ -195,10 +207,14 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
     if (msg.t==='event' && msg.event.kind==='flicker') {
       const id=msg.event.lamp;
       const lamp=lanterns[LAMPS.findIndex(l=>l.id===id)];
-      if (lamp) lamp.seconds=2.2;
+      if (lamp) lamp.seconds=LAMP_WARNING_SECONDS;
     }
   });
-  const traces = new Map<string,Mesh>();
+  const traces = new Map<string,{mesh:Mesh;taken:boolean}>();
+  const notches=build(tally(0),false);
+  notches.visible=false;
+  let tallyCount=0;
+  let tallyPlace:View['notches']=null;
   const composer = new EffectComposer(renderer);
   const first = new RenderPass(scene,camera), finish = new Finish();
   composer.addPass(first); composer.addPass(finish);
@@ -242,12 +258,32 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
         floorLight(field,seats);
       }
       targetWax=phase==='lobby'?.28:MathUtils.clamp(next.wax/Math.max(next.waxGoal,1),0,1);
-      for (const [id,mesh] of traces) if (!next.traces.some(t=>t.id===id)) {
+      const cuts=next.notches;
+      if (cuts?.place!==tallyPlace?.place) {
+        tallyPlace=cuts;
+        const station=cuts && PLACES.find(p=>p.id===cuts.place)?.station;
+        notches.visible=!!station;
+        if (station) {
+          const side=Math.sign(station.z);
+          notches.position.set(station.x,2.31,station.z+side*1.041);
+          notches.rotation.y=side<0?0:Math.PI;
+        }
+      }
+      if (cuts && cuts.count!==tallyCount) {
+        tallyCount=cuts.count;
+        notches.geometry.dispose(); notches.geometry=tally(tallyCount);
+      }
+      for (const [id,{mesh}] of traces) if (!next.traces.some(t=>t.id===id)) {
         mesh.removeFromParent(); mesh.geometry.dispose(); traces.delete(id);
       }
-      for (const t of next.traces) if (!traces.has(t.id)) {
-        const mesh=build(track(t),false);
-        mesh.position.set(t.x,0,t.z); mesh.rotation.y=t.heading; traces.set(t.id,mesh);
+      for (const t of next.traces) {
+        const old=traces.get(t.id);
+        if (old?.taken===t.taken) continue;
+        const shape=track(t);
+        const mesh=old?.mesh ?? build(shape,false);
+        if (old) { mesh.geometry.dispose(); mesh.geometry=shape; }
+        mesh.position.set(t.x,0,t.z); mesh.rotation.y=t.taken?0:t.heading;
+        traces.set(t.id,{mesh,taken:t.taken});
       }
     },
     render(dt) {
@@ -270,7 +306,8 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
       flame.scale.setScalar(MathUtils.lerp(.54+.62*wax,.29+.17*wax,moot)*fire);
       flame.rotation.z=sin(seconds*3.9)*.126;
       greatLight.position.y=flame.position.y+.33;
-      greatLight.intensity=(16+wax*9+21*moot-11*night)*fire;
+      darkness.value=night;
+      greatLight.intensity=(16+wax*9+21*moot)*(1.-night)*fire;
       auraPositions.setY(glow.length-1,flame.position.y+.11);
       auraPositions.needsUpdate=true;
       aura.uniforms.time.value=seconds; aura.uniforms.night.value=night;
@@ -279,12 +316,16 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
         const r=lamps[i]!, l=lanterns[i]!;
         l.seconds=Math.max(0,l.seconds-dt);
         const on=!view || view.litLamps.includes(LAMPS[i]!.id);
+        if (l.lit && !on && phase==='night') l.collapse=.92;
+        l.lit=on;
+        l.collapse=on?0:Math.max(0,l.collapse-dt);
+        if (!on) l.seconds=0;
         let power=on?1:0;
-        if (l.seconds>0 && on) power=game.settings.reducedFlicker ? 1-.27*sin(l.seconds*Math.PI/2.2) : .62+.33*sin(16*l.seconds)+.045*sin(43*l.seconds);
-        if (r.z!==power) {
+        if (l.seconds>0) power=game.settings.reducedFlicker ? 1-.27*sin(l.seconds*Math.PI/LAMP_WARNING_SECONDS) : .62+.33*sin(16*l.seconds)+.045*sin(43*l.seconds);
+        if (Math.max(0,r.z)!==power) {
           auraSizes.setX(glow.length-1-lamps.length+i,2.24*power); auraSizes.needsUpdate=true;
-          r.z=power;
         }
+        r.z=on?power:-MathUtils.smoothstep(l.collapse,0,.92);
         l.bulb.material.color.copy(cold).lerp(hot,power);
         const d=(r.x-camera.position.x)**2+(r.y-camera.position.z)**2;
         if (power && d<closest) {

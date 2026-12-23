@@ -1,40 +1,149 @@
 import { expect, test } from 'vitest';
-import { createRound } from '../shared/rules.ts';
+import { GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, LAMP_BURNOUT_SECONDS, LAMP_RADIUS, PHASE_SECONDS } from '../shared/constants.ts';
+import { LAMPS, PLACES, placeAt } from '../shared/layout.ts';
+import { advance, createRound, distanceSq } from '../shared/rules.ts';
 import { Bot, simulate } from './bots.ts';
 import type { BotTable } from './bots.ts';
+import { channel } from './view.ts';
 
-const silent = () => {};
+const full = process.env.CANDLEFEN_BALANCE === '1';
+const trials = full ? 200 : 15;
 
-test.each([5, 7, 10])('%i seats: 200 seeded villages reach a verdict or dawn win', seats => {
+function village(seats: number, trial: number) {
+  const seed = Math.imul(trial, 0x967a889b);
   const roster = Array.from({ length: seats }, (_, i) => ({
     id: `p${i}`, name: `Villager ${i}`, connected: false, bot: true, ackSeq: 0,
   }));
+  const round = createRound(roster.map(s => s.id), seed);
+  const table: BotTable = { seats, tick: 0, host: roster[0]!.id, roster, round,
+    bots: roster.map((_, i) => new Bot(seed ^ Math.imul(i + 1, 0x19cd57a1))) };
+  const lines: string[] = [];
+  function chat(i: number, text: string) {
+    lines.push(text);
+    for (let j = 0; j < seats; j++) {
+      if (i !== j && channel(round, i, j)) table.bots[j]?.hear(text, roster[j]!.name, round.phase, round.remaining);
+    }
+  }
+  return { table, round, chat, lines };
+}
+
+test.each([5, 7, 10])(`%i seats: ${trials} seeded villages reach a verdict or dawn win`, seats => {
   let fen = 0;
+  let nights = 0;
+  let lost = 0;
   let traces = 0;
   let found = 0;
   let shown = 0;
-  for (let trial = 1; trial <= 200; trial++) {
-    const seed = Math.imul(trial, 0x967a889b);
-    const round = createRound(roster.map(s => s.id), seed);
-    const table: BotTable = { seats, tick: 0, host: roster[0]!.id, roster, round,
-      bots: roster.map((_, i) => new Bot(seed ^ Math.imul(i + 1, 0x19cd57a1))) };
-    for (let day = 0; day < 12 && !round.outcome; day++) {
-      const newest = round.traces.at(-1);
-      const available = newest?.id === `t${round.day - 1}`;
-      simulate(table, round.remaining, silent);
-      if (available) {
+  const times: number[] = [];
+  for (let trial = 1; trial <= trials; trial++) {
+    const { table, round, chat } = village(seats, trial);
+    while (!round.outcome && round.day <= 12) {
+      const phase = round.phase;
+      do simulate(table, 1, chat); while (round.phase === phase);
+      const current = round.traces.find(t => t.id === `t${round.day - 1}`);
+      if (phase === 'day' && current) {
         traces++;
-        if (!round.traces.includes(newest)) found++;
+        if (current.taken) found++;
+      } else if (phase === 'moot' && current && round.shown.some(e => e.evidence.id === current.id)) shown++;
+      else if (phase === 'night') {
+        nights++;
+        if (round.events.some(e => e.event.kind === 'dawn' && e.event.lost.length)) lost++;
       }
-      simulate(table, round.remaining, silent);
-      if (available && round.shown.some(entry => entry.evidence.id === newest.id)) shown++;
-      simulate(table, round.remaining, silent);
       round.events.length = 0;
     }
-    expect(round.outcome, `stalled seed ${seed}`).not.toBeNull();
+    expect(round.outcome, `stalled trial ${trial}`).not.toBeNull();
+    times.push(round.time);
     if (round.outcome?.winner === 'fen') fen++;
   }
-  console.info(`${seats} seats: Fenfolk ${fen}/200, Hollow ${200 - fen}/200; ${traces} searchable traces, ${found} taken by dusk, ${shown} shown at the next moot.`);
+  times.sort((a, b) => a - b);
+  const median = (times[Math.floor(trials / 2)]! + times[Math.floor((trials - 1) / 2)]!) / 120;
+  console.info(`${seats} seats: Fenfolk ${fen}/${trials}, Hollow ${trials - fen}/${trials}; median ${median.toFixed(2)} min; ${lost}/${nights} nights with a snuff; ${traces} searchable traces, ${found} taken by dusk, ${shown} shown at the next moot.`);
   expect(found).toBeGreaterThan(0);
   expect(shown).toBeGreaterThan(0);
+  if (full) {
+    expect(Math.max(fen, trials - fen) / trials).toBeLessThanOrEqual(0.6);
+    expect(median).toBeGreaterThanOrEqual(9);
+    expect(median).toBeLessThanOrEqual(14);
+  }
 }, 60000);
+
+test('workers share a station without standing on a human, visit other workplaces and gather before the deadline', () => {
+  const { table, round, chat } = village(7, 9);
+  const site = PLACES.find(p => p.id === 'ferry')!.station!;
+  table.bots[0] = null;
+  Object.assign(round.players[0]!, site);
+  const workers = round.players.slice(1);
+  for (const p of workers) p.errand!.place = 'ferry';
+  const visited = new Set<string>();
+  while (round.phase === 'day') {
+    simulate(table, 1, chat);
+    for (const p of workers) {
+      if (p.working) {
+        for (const other of round.players) if (other !== p && (other.working || !other.seat)) {
+          expect(distanceSq(p, other)).toBeGreaterThan(0.4);
+        }
+      }
+      const id = placeAt(p.x, p.z);
+      if (p.errand?.done && id && id !== 'moothouse' && id !== 'ferry') visited.add(p.id);
+    }
+  }
+  expect(visited.size).toBeGreaterThan(2);
+  expect(round.time).toBeLessThan(PHASE_SECONDS.day);
+});
+
+test('Fenfolk give humans time to search and do not chase a taken trace', () => {
+  const { table, round, chat } = village(5, 17);
+  const who = round.players.find(p => p.side === 'fen')!;
+  table.bots = table.bots.map((b, i) => i === who.seat ? b : null);
+  for (const p of round.players) Object.assign(p, { x: -32, z: -21 });
+  Object.assign(who, { x: 4, z: 39 });
+  who.errand!.done = true;
+  simulate(table, 29, chat);
+  round.traces.push({ id: 'old', taken: true, x: who.x, z: who.z });
+  round.traces.push({ id: 'new', taken: false, x: who.x, z: who.z, residue: 'beeswax', heading: 1 });
+  simulate(table, 1, chat);
+  expect(who.evidence).toEqual([]);
+  simulate(table, 42, chat);
+  expect(who.evidence.map(e => e.id)).toEqual(['new']);
+});
+
+test('a named villager answers a recent audible question from their own observations', () => {
+  const { table, round, chat, lines } = village(5, 19);
+  const who = round.players.find(p => p.side === 'fen')!;
+  const bot = table.bots[who.seat]!;
+  table.bots = table.bots.map((b, i) => i === who.seat ? b : null);
+  simulate(table, 40, chat);
+  const work = PLACES.find(p => p.id === who.errand!.place)!;
+  advance(round, round.remaining);
+  chat((who.seat + 1) % 5, `Where were you, ${table.roster[who.seat]!.name}?`);
+  simulate(table, 4, chat);
+  expect(lines.at(-1)).toContain(work.name);
+  expect(bot.phase).toBe('moot');
+});
+
+test('a Fenfolk walker leaves the shelter of a dying lamp instead of waiting out the night', () => {
+  const { table, round, chat } = village(7, 2);
+  const who = round.players.find(p => p.side === 'fen')!;
+  table.bots = table.bots.map((b, i) => i === who.seat ? b : null);
+  advance(round, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
+  const lamp = LAMPS.find(l => l.id === round.burnouts[0])!;
+  simulate(table, LAMP_BURNOUT_SECONDS[0] - 1, chat);
+  expect(distanceSq(who, lamp)).toBeLessThan(LAMP_RADIUS ** 2);
+  simulate(table, 8, chat);
+  expect(round.litLamps).not.toContain(lamp.id);
+  expect(distanceSq(who, lamp)).toBeGreaterThan(LAMP_RADIUS ** 2);
+});
+
+test('villagers do not all vote at once and a complete vote closes the moot early', () => {
+  const { table, round, chat } = village(10, 17);
+  advance(round, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS);
+  const start = round.time;
+  const cast = new Set<number>();
+  while (round.phase === 'moot') {
+    const before = Object.keys(round.ballots).length;
+    simulate(table, 1, chat);
+    if (Object.keys(round.ballots).length > before) cast.add(round.time);
+  }
+  expect(cast.size).toBeGreaterThan(3);
+  expect(round.time - start).toBeLessThan(PHASE_SECONDS.moot);
+});

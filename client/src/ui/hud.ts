@@ -1,9 +1,11 @@
-import type { View } from '../../../shared/protocol.ts';
-import { LANTERN_OIL_SECONDS } from '../../../shared/constants.ts';
+import type { PlaceId, View } from '../../../shared/protocol.ts';
+import { LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS } from '../../../shared/constants.ts';
+import { distanceSq, protectedByLamp } from '../../../shared/rules.ts';
 import type { Game } from '../contracts.ts';
 import { icon, seal } from './art.ts';
 import { el, status } from './dom.ts';
-import { bearing, destination, keyName, places, sideName } from './rules.ts';
+import { bearing, dawnHint, destination, huntText, keyName, places, safety, sideName } from './rules.ts';
+import type { SearchState } from './rules.ts';
 
 export function roleCard(view: View, key: string) {
   const hollow = view.self.side === 'hollow';
@@ -33,12 +35,16 @@ export function hud(game: Game) {
   const wax = el('span');
   const mic = el('span');
   details.append(wax, mic);
-  clock.append(phase, time, details);
+  const closing = el('strong', 'closing');
+  clock.append(phase, time, details, closing);
   const errand = el('div', 'errand ink');
   const compass = el('span', 'muted');
   const site = el('h3');
   const hint = el('span', 'direction');
-  errand.append(compass, site, hint);
+  const notches = el('div', 'muted notches');
+  const protection = el('div', 'protection');
+  const safetyLabel = el('span');
+  errand.append(compass, site, hint, notches, protection);
   const lamp = el('div', 'oil ink');
   const fuel = el('span');
   const gauge = el('meter');
@@ -61,23 +67,42 @@ export function hud(game: Game) {
   let lastPhase = '';
   let keys = game.settings.keys;
   let lastKind: string | undefined;
-  let lastTarget = '';
   let looking = false;
-  let searching = false;
+  let searchPlace: PlaceId | null = null;
+  let searchState: SearchState = 'looking';
+  let nearTaken = false;
+  let reportedTaken = false;
+  const flickering: string[] = [];
+  let flickerUntil = 0;
   function focus() {
     if (!looking || !last) return;
     const f = game.focus;
-    const target = f?.kind === 'snuff' ? f.target : '';
-    if (lastKind === f?.kind && lastTarget === target) return;
-    lastKind = f?.kind;
-    lastTarget = target;
+    const { self } = last;
+    // Offer a key only for what the controller will act on.
+    const kind = last.phase === 'moot' ? 'moot' : f?.kind ?? (nearTaken ? 'searched' : undefined);
+    if (lastKind === kind && reportedTaken === nearTaken) return;
+    lastKind = kind;
+    reportedTaken = nearTaken;
+    const disturbed = 'Someone has already searched here';
+    if (kind === 'searched') {
+      if (searchState === 'looking') {
+        searchState = 'searched';
+        text(search, dawnHint(searchPlace, searchState, self));
+      }
+      prompt.textContent = disturbed;
+      return;
+    }
+    if (!kind) {
+      prompt.replaceChildren();
+      return;
+    }
     const key = el('kbd', '', keyName(keys.interact));
-    if (last.phase === 'moot') prompt.replaceChildren(key, ' Evidence & vote');
-    else if (f?.kind === 'errand') prompt.replaceChildren('Hold ', key, ' Work on errand');
-    else if (f?.kind === 'snuff') prompt.replaceChildren(key, ` Snuff ${last.players.find(p => p.id === target)?.name}`);
-    else if (f?.kind === 'trace') prompt.replaceChildren(key, ' Take trace');
-    else if (f?.kind === 'lamp') prompt.replaceChildren(key, ' Flicker lamp');
-    else prompt.replaceChildren();
+    if (kind === 'moot') prompt.replaceChildren(key, ' Evidence & vote');
+    else if (kind === 'errand') prompt.replaceChildren('Hold ', key, ' Work on errand');
+    else if (kind === 'snuff') prompt.replaceChildren(key, ' Snuff');
+    else if (kind === 'trace') prompt.replaceChildren(key, ' Take trace');
+    else if (kind === 'lamp') prompt.replaceChildren(key, ' Flicker lamp');
+    if (nearTaken) prompt.append(el('div', 'muted', disturbed));
   }
   function update(view: View, open: boolean, vote: boolean) {
     const { self, remaining, day } = view;
@@ -93,6 +118,8 @@ export function hud(game: Game) {
       lastKind = '';
       lastHeading = '';
       errand.hidden = moot;
+      compass.hidden = site.hidden = view.phase === 'night' && !wisp;
+      protection.hidden = view.phase !== 'night' || wisp || self.side === 'hollow';
       bag.hidden = lamp.hidden = moot || wisp;
       commands.hidden = open || moot;
       cross.hidden = open || moot;
@@ -100,11 +127,29 @@ export function hud(game: Game) {
     }
     const sec = Math.ceil(remaining!);
     text(time, `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
-    text(wax, `Dawn wax · ${view.wax} / ${view.waxGoal}`);
+    text(wax, `Dawn wax · ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`);
+    const end = view.closing;
+    text(closing, end ? `${end.why === 'settled' ? 'Votes settled ·' : 'The bell rings in'} ${Math.ceil(end.seconds)} s` : '');
     text(mic, window.isSecureContext && game.settings.microphone ? 'Mic on' : 'Mic off');
     clock.classList.toggle('at-moot', vote);
+    nearTaken = false;
+    if (moot) searchPlace = null;
+    if (view.phase === 'day' && !wisp) {
+      if (last && self.evidence.length > last.self.evidence.length) searchState = 'kept';
+      for (const trace of view.traces) {
+        if (trace.taken && distanceSq(self, trace) <= 9) {
+          nearTaken = true;
+          if (searchState === 'looking') searchState = 'searched';
+          break;
+        }
+      }
+      text(search, dawnHint(searchPlace, searchState, self));
+    }
+    search.hidden = !searchPlace || view.phase !== 'day' || wisp;
     if (!moot) {
       const me = view.players.find(p => p.id === self.id);
+      const count = view.notches?.count;
+      text(notches, count === undefined ? '' : `${count} ${count === 1 ? 'has' : 'have'} worked here today`);
       const heading = me?.pos ? bearing(me.pos.yaw) : '';
       if (lastHeading !== heading || changed) {
         compass.textContent = wisp ? 'Wisp' : `Facing ${heading || 'the fen'}`;
@@ -117,11 +162,19 @@ export function hud(game: Game) {
         const { errand: task } = self;
         if (view.phase === 'day' && task) {
           text(site, task.done ? 'Errand complete' : places.get(task.place)!.name);
-          text(hint, task.done ? 'Seek traces before the moot' : task.progress > 0 ?
+          text(hint, task.done ? 'Gather in the moothouse when ready' : task.progress > 0 ?
             `Work · ${Math.floor(task.progress * 100)}%` : `Errand · ${destination(task.place, self.x, self.z)}`);
+        } else if (self.side === 'hollow') {
+          text(hint, self.hunt?.state === 'ready' && !self.snuffUsed ? 'Within reach' : huntText(self.hunt, self.snuffUsed));
         } else {
-          text(site, me?.lantern ? 'Lantern lit' : 'Lantern out');
-          text(hint, 'Stay in lamplight');
+          const state = safety(view.litLamps, self, !!me?.lantern);
+          if (protection.dataset.shape !== state.shape) {
+            protection.dataset.shape = state.shape;
+            protection.replaceChildren(icon(state.shape), safetyLabel);
+          }
+          text(safetyLabel, state.label);
+          const warning = performance.now() < flickerUntil && view.litLamps.includes(flickering[0]!) && protectedByLamp(flickering, self);
+          text(hint, warning ? 'This lamp is failing… or a wisp is near.' : '');
         }
         const oil = Math.ceil(self.oil);
         text(fuel, `${keyName(keys.lantern)} · Oil ${oil}s`);
@@ -130,14 +183,20 @@ export function hud(game: Game) {
         text(evidence, `Traces kept · ${self.evidence.length}`);
       }
     }
-    if (moot || (last && self.evidence.length > last.self.evidence.length)) searching = false;
-    search.hidden = !searching || view.phase !== 'day' || wisp;
     looking = !open;
     last = view;
     focus();
   }
-  return { layer, caption, update, focus, search(line: string) {
-    search.textContent = line;
-    searching = Boolean(line);
-  } };
+  return {
+    layer, caption, update, focus,
+    search(place: PlaceId | null) {
+      searchPlace = place;
+      searchState = 'looking';
+    },
+    flicker(lamp: string) {
+      if (!last || !protectedByLamp([lamp], last.self)) return;
+      flickering[0] = lamp;
+      flickerUntil = performance.now() + LAMP_WARNING_SECONDS * 1000;
+    },
+  };
 }

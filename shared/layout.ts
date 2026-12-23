@@ -27,7 +27,9 @@ export interface Place {
 }
 
 export const WALL_THICKNESS = 0.3;
-export const DOOR_WIDTH = 1.8;
+export const DOOR_WIDTH = 2.2;
+export const LAMP_POST_RADIUS = 0.14;
+export const GREAT_CANDLE_RADIUS = 0.82;
 
 const rect = (x0: number, z0: number, x1: number, z1: number): Rect => ({ x0, z0, x1, z1 });
 
@@ -93,6 +95,23 @@ function wallsOf(place: Place): Rect[] {
 }
 
 export const WALLS: readonly Rect[] = PLACES.flatMap(wallsOf);
+
+/** Segment–rectangle intersection, on both box axes and the segment normal. */
+export function wallBetween(a: { x: number; z: number }, b: { x: number; z: number }): boolean {
+  const x0 = Math.min(a.x, b.x);
+  const x1 = Math.max(a.x, b.x);
+  const z0 = Math.min(a.z, b.z);
+  const z1 = Math.max(a.z, b.z);
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  for (const w of WALLS) {
+    if (w.x0 > x1 || w.x1 < x0 || w.z0 > z1 || w.z1 < z0) continue;
+    const cross = (w.x0 + w.x1 - 2 * a.x) * dz - (w.z0 + w.z1 - 2 * a.z) * dx;
+    if (Math.abs(cross) <= (w.x1 - w.x0) * Math.abs(dz) + (w.z1 - w.z0) * Math.abs(dx)) return true;
+  }
+  return false;
+}
+
 const WALKABLE: readonly Rect[] = [...PLACES.map((p) => p.floor), ...BOARDWALKS];
 const FEN_LIMIT = 60;
 
@@ -102,13 +121,37 @@ export function placeAt(x: number, z: number): PlaceId | null {
   return PLACES.find((p) => inside(p.floor, x, z))?.id ?? null;
 }
 
+// A round post is a zero-size rectangle with extra clearance. Index the static solids
+// once so each replayed footstep only tests the walls and posts in its own four-metre cell.
+interface Solid extends Rect { clearance: number; squared: number }
+const solids: Solid[][] = Array.from({ length: 32 * 32 }, () => []);
+const cell = (v: number) => Math.floor((v + FEN_LIMIT) / 4);
+function register(box: Rect, radius: number): void {
+  const clearance = PLAYER_RADIUS + radius;
+  const solid = { ...box, clearance, squared: clearance * clearance };
+  for (let i = cell(box.x0 - clearance); i <= cell(box.x1 + clearance); i++) {
+    for (let j = cell(box.z0 - clearance); j <= cell(box.z1 + clearance); j++) solids[i + j * 32]!.push(solid);
+  }
+}
+for (const wall of WALLS) register(wall, 0);
+for (const { x, z } of LAMPS) register(rect(x, z, x, z), LAMP_POST_RADIUS);
+register(rect(0, 0, 0, 0), GREAT_CANDLE_RADIUS);
+
 export function canStand(x: number, z: number): boolean {
-  if (!WALKABLE.some((r) => inside(r, x, z))) return false;
-  return !WALLS.some((w) => {
-    const dx = x - Math.max(w.x0, Math.min(x, w.x1));
-    const dz = z - Math.max(w.z0, Math.min(z, w.z1));
-    return dx * dx + dz * dz < PLAYER_RADIUS * PLAYER_RADIUS;
-  });
+  let onDeck = false;
+  for (const deck of WALKABLE) {
+    if (inside(deck, x, z)) {
+      onDeck = true;
+      break;
+    }
+  }
+  if (!onDeck) return false;
+  for (const w of solids[cell(x) + cell(z) * 32]!) {
+    const dx = Math.max(w.x0 - x, 0, x - w.x1);
+    const dz = Math.max(w.z0 - z, 0, z - w.z1);
+    if (dx * dx + dz * dz < w.squared) return false;
+  }
+  return true;
 }
 
 /** Advances a position by one INPUT_DT. Client prediction and the server both call this. */
@@ -124,7 +167,27 @@ export function stepMove(pos: { x: number; z: number }, input: MoveInput, wisp: 
     const clamp = (v: number) => Math.max(-FEN_LIMIT, Math.min(FEN_LIMIT, v));
     return { x: clamp(x), z: clamp(z) };
   }
-  // Resolving each axis alone lets people slide along walls and railings.
+  // Resolve contacts along the normal so an off-centre approach slides around a jamb.
+  let px = x;
+  let pz = z;
+  for (let pass = 0; pass < 2; pass++) {
+    let moved = false;
+    for (const w of solids[cell(px) + cell(pz) * 32]!) {
+      const cx = Math.max(w.x0, Math.min(px, w.x1));
+      const cz = Math.max(w.z0, Math.min(pz, w.z1));
+      const dx = px - cx;
+      const dz = pz - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 === 0 || d2 >= w.squared) continue;
+      const push = (w.clearance + 1e-6) / Math.sqrt(d2);
+      px = cx + dx * push;
+      pz = cz + dz * push;
+      moved = true;
+    }
+    if (!moved) break;
+  }
+  if (canStand(px, pz)) return { x: px, z: pz };
+  // Deck edges still need per-axis sliding.
   const nextX = canStand(x, pos.z) ? x : pos.x;
   return { x: nextX, z: canStand(nextX, z) ? z : pos.z };
 }

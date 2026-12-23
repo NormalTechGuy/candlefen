@@ -137,7 +137,7 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
       for (int i=0;i<${LAMPS.length};i++) {
         vec3 l=lamps[i]; vec2 delta=p-l.xy;
         float glint=max(0.,dot(normalize(delta+.001),normalize(eye.xz)));
-        col+=vec3(1.,.41,.089)*l.z*(.043+pow(glint,23.)*(.25+b*b))/(1.+dot(delta,delta)*.83);
+        col+=vec3(1.,.41,.089)*max(0.,l.z)*(.043+pow(glint,23.)*(.25+b*b))/(1.+dot(delta,delta)*.83);
       }
       // A sunken back breaks the reflection for a few seconds, beyond the outer walks.
       float pass=mod(time+13.,83.);

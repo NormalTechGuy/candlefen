@@ -1,7 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { VOICE_RANGE } from '../../../shared/constants.ts';
 import type { ClientMsg, Phase, PlayerView, Status, View } from '../../../shared/protocol.ts';
-import { Voice, createVoice, obstructed, route } from './voice.ts';
+import { Voice, createVoice, route } from './voice.ts';
 
 function view(id = 'a', phase: Phase = 'day', self: Status = 'living', other: Status = 'living'): View {
   const player: PlayerView = {
@@ -10,9 +10,9 @@ function view(id = 'a', phase: Phase = 'day', self: Status = 'living', other: St
   };
   return {
     t: 'view', tick: 1, phase, remaining: 10, day: 1, seats: 5, host: 'a', wax: 0, waxGoal: 12,
-    players: [player], traces: [], litLamps: [], shown: [], ballots: {}, outcome: null,
+    players: [player], traces: [], litLamps: [], shown: [], ballots: {}, outcome: null, closing: null, notches: null,
     self: { id, side: null, status: self, x: 0, z: 0, ackSeq: 0, oil: 1, residue: [], errand: null,
-      evidence: [], canSnuff: null, snuffUsed: false, flickerUsed: false },
+      evidence: [], canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false },
   };
 }
 
@@ -35,15 +35,6 @@ test.each(['lobby', 'day', 'moot', 'night', 'over'] as const)('%s voice follows 
     p.connected = p.bot = true;
     expect(route(v, p)).toBeNull();
   }
-});
-
-test('voices travel clearly through the moothouse doorway but not across timber', () => {
-  expect(obstructed(0, 0, 0, -9)).toBe(false);
-  expect(obstructed(0, -9, 0, 0)).toBe(false);
-  expect(obstructed(1, -9, 1, -4)).toBe(true);
-  expect(obstructed(0, 0, 10, 0)).toBe(true);
-  expect(obstructed(0, 0, -8, -5)).toBe(true);
-  expect(obstructed(2, -6, -3, 6)).toBe(false);
 });
 
 class Peer {

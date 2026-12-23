@@ -1,5 +1,5 @@
-import { ERRAND_SECONDS, INPUT_DT, INTERACT_REACH, PHASE_SECONDS } from '../shared/constants.ts';
-import { LAMPS, PLACES, placeAt } from '../shared/layout.ts';
+import { INPUT_DT, INTERACT_REACH, PHASE_SECONDS, PLAYER_RADIUS } from '../shared/constants.ts';
+import { LAMPS, PLACES, canStand, placeAt, seatPosition, wallBetween } from '../shared/layout.ts';
 import type { GameEvent, MoveInput, Phase, PlaceId, PlayerView, Residue, View } from '../shared/protocol.ts';
 import { act, advance, distanceSq, protectedByLamp, random } from '../shared/rules.ts';
 import type { Action, Point } from '../shared/rules.ts';
@@ -7,12 +7,39 @@ import { steer } from './navigation.ts';
 import { viewFor } from './view.ts';
 import type { Table } from './view.ts';
 
-const stations = PLACES.flatMap(p => p.station ? [p.station] : []);
-const residues = new Map(PLACES.map(p => [p.id, p.residue]));
-const centre = { x: 0, z: 0 };
+const workplaces = PLACES.filter(p => p.station);
+const places = new Map(PLACES.map(p => [p.id, p]));
 const pick = <T>(bot: Bot, choices: readonly T[]): T => choices[Math.floor(random(bot) * choices.length)]!;
+const personalSpace = (PLAYER_RADIUS * 2 + 0.06) ** 2;
+const offsets = Array.from({ length: 10 }, (_, i) => {
+  const angle = (i + 0.5) * Math.PI / 5;
+  return { x: Math.sin(angle) * 1.34, z: Math.cos(angle) * 1.34 };
+});
 
-/** Private observations persist across phases, never across games or between bots. */
+function occupied(view: View, point: Point): boolean {
+  for (const p of view.players) {
+    if (p.id !== view.self.id && p.pos && distanceSq(point, p.pos) < personalSpace) return true;
+  }
+  return false;
+}
+
+/** A different approach for every seat, with alternatives for people and railings. */
+function beside(view: View, seat: number, target: Point): Point {
+  for (let i = 0; i < offsets.length; i++) {
+    const offset = offsets[(seat + i * 3) % offsets.length]!;
+    const point = { x: target.x + offset.x, z: target.z + offset.z };
+    if (canStand(point.x, point.z) && !occupied(view, point) && !wallBetween(point, target)) return point;
+  }
+  return target;
+}
+
+interface Reply {
+  phase: Phase;
+  when: number;
+  question: string;
+}
+
+/** Each villager makes decisions from a private view, public dawn news and audible chat. */
 export class Bot {
   seed: number;
   phase: Phase = 'lobby';
@@ -21,25 +48,36 @@ export class Bot {
   planned = 0;
   used = 0;
   move: Extract<Action, { t: 'move' }> = { t: 'move', inputs: [] };
-  goal: Point | null = null;
+  private seat = 0;
+  private readonly pace: number;
+  private home: Point = { x: 0, z: 0 };
+  private goal: Point | null = null;
   private search: PlaceId | null = null;
   private searchAt = 0;
   private leaveAt = 0;
   private shareAt = 0;
   private voteAt = 0;
   private called = false;
+  private work = '';
+  private visit: PlaceId | null = null;
+  private report = '';
+  private reply: Reply | null = null;
+  private shelter: string | null = null;
+  private careless = false;
   private met = new Map<string, Residue[]>();
   private lastSeen = new Map<string, { x: number; z: number; remaining: number }>();
   private suspicion = new Map<string, number>();
 
   constructor(seed: number) {
     this.seed = seed;
+    // Different strides keep walkers from marching in lockstep through a doorway.
+    this.pace = 0.84 + random(this) * 0.16;
   }
 
   dawn(event: Extract<GameEvent, { kind: 'dawn' }>): void {
     const lost = event.lost[0];
+    this.search = lost && random(this) < 0.42 ? lost.near : null;
     if (!lost) return;
-    this.search = random(this) < 0.3 ? lost.near : null;
     const missing = this.lastSeen.get(lost.id);
     if (!missing) return;
     for (const [id, here] of this.lastSeen) {
@@ -49,10 +87,34 @@ export class Bot {
     }
   }
 
+  hear(text: string, name: string, phase: Phase, remaining: number): void {
+    const question = text.toLowerCase();
+    const at = question.indexOf(name.toLowerCase());
+    if (at < 0 || /[\p{L}\d]/u.test(question[at - 1] ?? '') || /[\p{L}\d]/u.test(question[at + name.length] ?? '')) return;
+    this.reply = { phase, when: remaining - 2, question };
+  }
+
+  private answer(view: View, say: (text: string) => void): void {
+    const reply = this.reply;
+    if (!reply || reply.phase !== view.phase || reply.when < view.remaining!) return;
+    this.reply = null;
+    if (/wax|notch|check|mark/.test(reply.question) && this.report) say(this.report);
+    else if (/where|saw|work|errand|alibi/.test(reply.question) && this.work) {
+      say(pick(this, [`I worked at ${this.work}. Count the marks.`, `${this.work}. Ask who else was there.`,
+        `I left my notch at ${this.work}.`]));
+    } else if (/trace|proof|print|evidence/.test(reply.question)) {
+      if (view.self.evidence.length) say('I lifted prints. Let me lay them out.');
+      else if (view.shown.some(item => item.by === view.self.id)) say('My find is on the table. Look at the tracks.');
+      else say('I have no prints to show.');
+    } else say(pick(this, ['Me? What did you actually see?', 'Say where and when, then.', 'I can account for my daylight.',
+      'Show me a mark that points my way.', 'I was watching the lamps, not watching you.']));
+  }
+
   private observe(view: View): void {
     for (const p of view.players) {
       if (!p.pos || p.id === view.self.id || p.status !== 'living') continue;
       if (view.phase === 'night') {
+        if (!p.lantern && !protectedByLamp(view.litLamps, p.pos)) continue;
         const sight = this.lastSeen.get(p.id) ?? { x: 0, z: 0, remaining: 0 };
         sight.x = p.pos.x;
         sight.z = p.pos.z;
@@ -60,7 +122,7 @@ export class Bot {
         this.lastSeen.set(p.id, sight);
       }
       const place = placeAt(p.pos.x, p.pos.z);
-      const residue = place && residues.get(place);
+      const residue = place && places.get(place)?.residue;
       if (!residue) continue;
       const recent = this.met.get(p.id) ?? [];
       if (recent.at(-1) === residue) continue;
@@ -70,59 +132,81 @@ export class Bot {
     }
   }
 
-  private day(view: View, send: (a: Action) => void, say: (text: string) => void): number {
-    const { self, remaining, traces } = view;
+  private day(view: View, send: (a: Action) => void, say: (text: string) => void): void {
+    const { self, remaining, traces, notches } = view;
     const errand = self.errand!;
-    if (remaining! <= this.searchAt && (this.search || errand.done)) {
-      const trace = traces[0];
-      if (trace) {
-        if (distanceSq(self, trace) <= INTERACT_REACH ** 2) {
-          send({ t: 'take-trace', id: trace.id });
-          this.search = null;
-          this.goal = null;
-          return 2;
-        }
-        this.goal = trace;
-        return 1;
-      }
-      if (this.search) {
-        const place = PLACES.find(p => p.id === this.search)!;
-        this.goal = place.station ?? centre;
-        if (distanceSq(self, this.goal) < 1) this.search = null;
-      }
-    }
-    if (this.goal && distanceSq(self, this.goal) < 1) this.goal = null;
-    if (!this.goal && !errand.done) {
-      const place = PLACES.find(p => p.id === errand.place)!;
-      if (distanceSq(self, place.station!) <= INTERACT_REACH ** 2) {
-        send({ t: 'errand', active: true });
-        if (!this.called && random(this) < 0.32) {
-          say(pick(this, ['A hand with the wicks?', 'Keep an eye on the door.', 'Mind the loose planks.']));
+    const place = places.get(errand.place)!;
+    if (!errand.done) {
+      const stand = beside(view, this.seat, place.station!);
+      const working = view.players[this.seat]!.working;
+      if ((working || distanceSq(self, stand) < 0.1) && !occupied(view, self)) {
+        if (!working) send({ t: 'errand', active: true });
+        if (!this.called && errand.progress === 0 && random(this) < 0.35) {
+          say(pick(this, ['A hand with the wicks?', 'Keep an eye on the door.', 'Mind the loose planks.',
+            'Who else drew this errand?', 'Keep a tally. Someone will ask.']));
           this.called = true;
         }
-        return ERRAND_SECONDS;
+      } else {
+        if (working) send({ t: 'errand', active: false });
+        this.goal = stand;
       }
-      this.goal = place.station;
+      return;
     }
-    if (!this.goal && remaining! <= this.leaveAt) {
-      this.goal = random(this) < 0.65 ? centre : pick(this, stations);
-      this.leaveAt = -1;
+    this.work = place.name;
+    if (remaining! <= this.searchAt && remaining! > 20) {
+      const trace = traces.find(t => !t.taken);
+      if (trace) {
+        if (distanceSq(self, trace) <= INTERACT_REACH ** 2 && !occupied(view, self)) {
+          send({ t: 'take-trace', id: trace.id });
+          this.search = null;
+          return;
+        }
+        this.goal = beside(view, this.seat, trace);
+        return;
+      }
+      if (this.search) {
+        const site = places.get(this.search)!;
+        const target = site.station ?? this.home;
+        if (distanceSq(self, target) > 36) {
+          this.goal = target;
+          return;
+        }
+        this.search = null;
+      }
     }
-    return this.goal ? 1 : 5;
+    if (remaining! <= this.leaveAt) {
+      this.goal = occupied(view, this.home) ? beside(view, this.seat, this.home) : this.home;
+      return;
+    }
+    if (this.visit) {
+      if (notches?.place !== this.visit) {
+        this.goal = places.get(this.visit)!.station;
+        return;
+      }
+      const name = places.get(this.visit)!.name;
+      this.report = notches.count ? `${name}: I counted ${notches.count} ${notches.count === 1 ? 'notch' : 'notches'}.`
+        : `${name} had no marks when I looked.`;
+      this.visit = null;
+      if (random(this) < 0.55) say(this.report);
+    }
+    if (notches) this.goal = beside(view, this.seat, places.get(notches.place)!.station!);
   }
 
-  private moot(view: View, send: (a: Action) => void, say: (text: string) => void): number {
+  private moot(view: View, send: (a: Action) => void, say: (text: string) => void): void {
     const { self, players, ballots, shown, remaining } = view;
     const hollow = self.side === 'hollow';
     const evidence = self.evidence[0];
-    if (evidence && remaining! <= this.shareAt && (!hollow || random(this) < 0.17)) {
-      send({ t: 'show-evidence', id: evidence.id });
-      if (random(this) < 0.5) say(`Found ${evidence.residue.replace('-', ' ')} in the wet prints.`);
+    if (remaining! <= this.shareAt) {
+      if (evidence && (!hollow || random(this) < 0.24)) {
+        send({ t: 'show-evidence', id: evidence.id });
+        if (random(this) < 0.5) say(`Found ${evidence.residue.replace('-', ' ')} in the wet prints.`);
+      } else if (this.report && random(this) < 0.23) say(this.report);
+      this.shareAt = -1;
     }
-    if (hollow && remaining! <= this.shareAt) this.shareAt = -1;
-    if (remaining! > this.voteAt || ballots[self.id]) return 4;
+    if (remaining! > this.voteAt || ballots[self.id]) return;
     let best = -1;
     let suspect: PlayerView | undefined;
+    const votes = Object.values(ballots);
     for (const other of players) {
       if (other.id === self.id || other.status !== 'living' || other.side === 'hollow') continue;
       let score = random(this) * 1.2;
@@ -132,25 +216,26 @@ export class Bot {
           if (this.met.get(other.id)?.includes(item.evidence.residue)) score += 1.25;
         }
       }
-      for (const vote of Object.values(ballots)) if (vote === other.id) score += shown.length ? 0.7 : 0.37;
+      for (const vote of votes) if (vote === other.id) score += shown.length ? 0.7 : 0.37;
       if (score > best) { best = score; suspect = other; }
     }
     if (suspect && ((best > 1.3 && random(this) > 0.15) || random(this) < (hollow ? 0.65 : 0.1))) {
       send({ t: 'vote', ballot: suspect.id });
-      if (random(this) < 0.32) say(pick(this, [
+      if (random(this) < 0.48) say(pick(this, [
         `Where did you go, ${suspect.name}?`, `I don't trust ${suspect.name}.`, `${suspect.name}, who saw you?`,
+        `${suspect.name}, where's your notch?`, `What proof have you got, ${suspect.name}?`,
       ]));
     } else {
       send({ t: 'vote', ballot: 'empty-chair' });
-      if (random(this) < 0.09) say(pick(this, ['Too thin a thread.', 'Not on a guess.', 'Let the chair take it.']));
+      if (random(this) < 0.11) say(pick(this, ['Too thin a thread.', 'Not on a guess.', 'Let the chair take it.',
+        'Two tracks can cross.', 'A name needs more than a hunch.']));
     }
-    return 90;
   }
 
-  private night(view: View, send: (a: Action) => void, say: (text: string) => void): number {
+  private night(view: View, send: (a: Action) => void, say: (text: string) => void): void {
     const { self, players, remaining, litLamps } = view;
     const hunting = self.side === 'hollow' && !self.snuffUsed;
-    const me = players.find(p => p.id === self.id)!;
+    const me = players[this.seat]!;
     const covered = protectedByLamp(litLamps, self);
     let close = false;
     let prey: Point | null = null;
@@ -169,76 +254,100 @@ export class Bot {
       }
       if (cost < best) { best = cost; prey = p.pos; }
     }
-    const light = self.oil > 0 && !covered && (close || remaining! < self.oil + 1 || remaining! > 67);
+    if (this.shelter && !litLamps.includes(this.shelter)) {
+      this.shelter = null;
+      this.leaveAt = remaining! - (this.careless ? 3 : 1);
+      if (!this.called && close) {
+        say(pick(this, ['Gone out! Move!', 'Which way to the next light?', 'I thought that one would hold.']));
+        this.called = true;
+      }
+    }
+    const light = self.oil > 0 && (this.careless ? remaining! > 30
+      : !covered && (close || remaining! < self.oil + 1 || remaining! > 67));
     if (light !== me.lantern) send({ t: 'lantern', on: light });
     if (hunting && remaining! < 65) {
       if (self.canSnuff && (!witnesses || remaining! < 14)) {
         send({ t: 'snuff', target: self.canSnuff });
-        this.goal = pick(this, stations);
-        return 1;
+        this.goal = pick(this, workplaces).station;
+        return;
       }
       if (prey && (best < 600 || remaining! < 45)) {
-        this.goal = prey;
-        return 1;
+        this.goal = beside(view, this.seat, prey);
+        return;
       }
     }
     if (hunting && this.goal && distanceSq(self, this.goal) < 1 && !prey) {
-      this.goal = distanceSq(self, centre) < 1 ? pick(this, stations) : centre;
+      this.goal = distanceSq(self, this.home) < 1 ? pick(this, workplaces).station : this.home;
     }
-    if (!this.goal || remaining! < this.leaveAt) {
+    if (!this.goal || remaining! <= this.leaveAt) {
       const lights = LAMPS.filter(lamp => litLamps.includes(lamp.id));
-      // Small parties spread out; in a crowded village more walkers gather at a lamp.
-      const shelter = view.seats < 7 ? 0.24 : 0.52;
-      this.goal = !hunting && random(this) < shelter ? pick(this, lights) : pick(this, stations);
-      this.leaveAt = remaining! - 27 - random(this) * 25;
+      // Large groups gravitate toward one another's light; small ones range further afield.
+      const seekLight = view.seats < 7 ? 0.28 : view.seats < 10 ? 0.66 : 0.79;
+      const lamp = !hunting && random(this) < seekLight ? pick(this, lights) : null;
+      this.shelter = lamp?.id ?? null;
+      this.goal = beside(view, this.seat, lamp ?? pick(this, workplaces).station!);
+      this.leaveAt = remaining! - 22 - random(this) * 22;
     }
-    if (distanceSq(self, this.goal) < 1) {
-      if (close && !this.called && random(this) < 0.04) {
-        say(pick(this, ['Did you hear that?', 'Stay where I can see you.', 'Keep your flame up.']));
-        this.called = true;
-      }
-      return hunting || !covered ? 1 : 3;
+    if (distanceSq(self, this.goal) < 1 && close && !this.called && random(this) < 0.035) {
+      say(pick(this, ['Did you hear that?', 'Stay where I can see you.', 'Keep your flame up.',
+        'Do you still have oil?', 'No running behind me.', 'I heard planks creaking.']));
+      this.called = true;
     }
-    return 1;
   }
 
   think(view: View, send: (a: Action) => void, say: (text: string) => void): number {
     const { self, phase } = view;
+    const wisp = self.status !== 'living';
     if (phase !== this.phase) {
       this.phase = phase;
+      this.seat = view.players.findIndex(p => p.id === self.id);
+      this.home = seatPosition(this.seat, view.seats);
       this.goal = null;
       this.called = false;
       if (phase === 'day') {
-        this.searchAt = PHASE_SECONDS.day - 13 - random(this) * 18;
-        this.leaveAt = 35 + random(this) * 35;
+        this.work = this.report = '';
+        this.searchAt = PHASE_SECONDS.day - 30 - Math.floor(random(this) * 31);
+        this.leaveAt = PHASE_SECONDS.day - 46 - random(this) * 15;
+        const others = workplaces.filter(p => p.id !== self.errand?.place);
+        this.visit = pick(this, others).id;
       } else if (phase === 'moot') {
-        this.shareAt = 70 + random(this) * 14;
-        this.voteAt = 9 + random(this) * 50;
+        this.shareAt = PHASE_SECONDS.moot - 3 - random(this) * 8;
+        this.voteAt = PHASE_SECONDS.moot - 13 - random(this) * 28;
       } else {
         this.lastSeen.clear();
         this.leaveAt = 0;
+        this.shelter = null;
+        this.careless = random(this) < 0.32;
       }
     }
-    let delay = 1;
-    const wisp = self.status !== 'living';
     if (wisp) {
-      if (phase !== 'night' || self.flickerUsed) return 120;
-      const lamp = LAMPS.find(p => p === this.goal) ?? pick(this, LAMPS.filter(l => view.litLamps.includes(l.id)));
+      if (phase !== 'night' || self.flickerUsed) return PHASE_SECONDS.day;
+      const lamp = LAMPS.find(p => p === this.goal && view.litLamps.includes(p.id))
+        ?? pick(this, LAMPS.filter(l => view.litLamps.includes(l.id)));
       if (distanceSq(lamp, self) <= INTERACT_REACH ** 2) {
         send({ t: 'flicker', lamp: lamp.id });
-        return 120;
+        return PHASE_SECONDS.night;
       }
       this.goal = lamp;
     } else {
+      this.answer(view, say);
+      if (phase === 'moot') {
+        this.moot(view, send, say);
+        return 1;
+      }
       this.observe(view);
-      if (phase === 'day') delay = this.day(view, send, say);
-      else if (phase === 'moot') return this.moot(view, send, say);
-      else delay = this.night(view, send, say);
+      if (phase === 'day') {
+        this.goal = null;
+        this.day(view, send, say);
+      } else this.night(view, send, say);
+      if ((!this.goal || distanceSq(self, this.goal) < 0.1) && occupied(view, self)) {
+        this.goal = beside(view, this.seat, self);
+      }
     }
-    if (this.goal && distanceSq(self, this.goal) > 0.2) {
-      this.planned = steer(this.inputs, self, this.goal, phase === 'night' || !!this.search, wisp);
+    if (this.goal && distanceSq(self, this.goal) > 0.1) {
+      this.planned = steer(this.inputs, self, this.goal, phase === 'night' || !!this.search, wisp, this.pace);
     }
-    return delay;
+    return 1;
   }
 }
 
@@ -252,7 +361,7 @@ export function simulate(table: BotTable, seconds: number, chat: (seat: number, 
   if (!r) return;
   while (seconds > 1e-9 && !r.outcome) {
     const before = r.time;
-    const dt = Math.min(seconds, Math.floor(before + 1e-9) + 1 - before, r.remaining);
+    const dt = Math.min(seconds, Math.floor(before + 1e-9) + 1 - before, r.remaining, r.closing?.seconds ?? Infinity);
     for (let i = 0; i < table.bots.length; i++) {
       const bot = table.bots[i];
       if (!bot) continue;

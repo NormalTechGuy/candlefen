@@ -1,8 +1,9 @@
 import { expect, test } from 'vitest';
 import {
-  INPUT_DT, NAME_MAX, PHASE_SECONDS, REJOIN_GRACE_SECONDS, RUN_SPEED, SIGHT_RANGE, VOICE_RANGE,
+  GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, HUNT_SENSE_RANGE, INPUT_DT, NAME_MAX, PHASE_SECONDS,
+  REJOIN_GRACE_SECONDS, RUN_SPEED, SIGHT_RANGE, VOICE_RANGE,
 } from '../shared/constants.ts';
-import { PLACES } from '../shared/layout.ts';
+import { LAMPS, PLACES } from '../shared/layout.ts';
 import type { ClientMsg, ServerMsg, View } from '../shared/protocol.ts';
 import { decode, MESSAGE_BYTES } from './messages.ts';
 import { Peer, Rooms } from './room.ts';
@@ -48,7 +49,8 @@ function fullRoom(count = 5) {
   return { rooms, clients, round, fen, hollow, host };
 }
 
-const night = PHASE_SECONDS.day + PHASE_SECONDS.moot;
+const moot = GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS;
+const night = moot + PHASE_SECONDS.moot;
 const ready = { kind: 'ready', sending: false, key: '03af8b08-b84f-4a78-8769-625f27bc11ea' };
 
 test('only an empty code creates; lobby seat count, capacity and host actions are authoritative', () => {
@@ -87,17 +89,31 @@ test('disconnected hosts cede to the longest continuously connected member; empt
   rooms.disconnect(second.peer, 3);
   const back = new Client(rooms, code, second.welcome.token, 4);
   rooms.disconnect(first.peer, 5);
-  rooms.tick(5);
+  rooms.tick(19.9);
+  expect(back.view.host).toBe(first.welcome.id);
+  rooms.tick(20);
   expect(back.view.host).toBe(third.welcome.id);
-  rooms.disconnect(third.peer, 6);
-  rooms.disconnect(back.peer, 7);
-  rooms.tick(7 + REJOIN_GRACE_SECONDS);
-  expect(new Client(rooms, code, back.welcome.token, 7 + REJOIN_GRACE_SECONDS).messages()).toMatchObject([{ code: 'no-room' }]);
+  rooms.disconnect(third.peer, 21);
+  rooms.disconnect(back.peer, 22);
+  rooms.tick(22 + REJOIN_GRACE_SECONDS);
+  expect(new Client(rooms, code, back.welcome.token, 22 + REJOIN_GRACE_SECONDS).messages()).toMatchObject([{ code: 'no-room' }]);
+});
+
+test('a host page reload within 15 real seconds keeps control through the old handover time', () => {
+  const rooms = new Rooms(5);
+  const host = new Client(rooms);
+  const identity = host.welcome;
+  const guest = new Client(rooms, identity.room);
+  rooms.disconnect(host.peer, 1);
+  const back = new Client(rooms, identity.room, identity.token, 15);
+  back.send({ t: 'seats', count: 8 }, 17);
+  rooms.tick(17);
+  expect(guest.view).toMatchObject({ host: identity.id, seats: 8 });
 });
 
 test('a mid-vote bot preserves the ballot and seat; rejoin restores control, not host privileges', () => {
   const { rooms, clients, host, round } = fullRoom();
-  const now = PHASE_SECONDS.day;
+  const now = moot;
   const other = clients[1]!;
   const identity = host.welcome;
   host.send({ t: 'vote', ballot: other.welcome.id }, now);
@@ -211,8 +227,12 @@ test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit 
   expect(culprit.view.players[partner.seat]!.side).toBe('hollow');
   expect(culprit.view.players[victim.seat]!.side).toBeUndefined();
   rooms.tick(night);
-  for (const p of [attacker, victim]) Object.assign(p, { x: 0, z: 0 });
+  for (const p of [attacker, victim]) Object.assign(p, { x: 0, z: 2 });
   culprit.send({ t: 'snuff', target: victim.id }, night);
+  culprit.send({ t: 'snuff', target: victim.id }, night);
+  const confirmations = clients.flatMap(c => c.messages().filter(m => m.t === 'event' && m.event.kind === 'you-snuffed')
+    .map(() => c.welcome.id));
+  expect(confirmations).toEqual([attacker.id]);
   rooms.tick(night + 2);
   expect(round.traces).toHaveLength(1);
   expect(viewer.view.traces).toEqual([]);
@@ -235,10 +255,119 @@ test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit 
   rooms.tick(dawn + 0.5);
   expect(viewer.view.players[attacker.seat]!.working).toBe(true);
   expect(viewer.view.shown).toEqual([]);
-  expect(viewer.view.traces).toEqual([]);
+  for (const c of clients) expect(c.view.traces).toEqual([{ id: trace.id, x: trace.x, z: trace.z, taken: true }]);
   rooms.tick(dawn + 1.1);
   expect(viewer.view.players[attacker.seat]!.working).toBe(false);
   expect(culprit.view.self.evidence).toHaveLength(1);
+});
+
+test('a stand-in bot snuffing sends no confirmation to a human, including on rejoin', () => {
+  const { rooms, clients, fen, hollow } = fullRoom(7);
+  const attacker = hollow[0]!;
+  const client = clients[attacker.seat]!;
+  const identity = client.welcome;
+  const late = night + PHASE_SECONDS.night - 12;
+  rooms.tick(late);
+  Object.assign(attacker, { x: 0, z: 2 });
+  Object.assign(fen[0]!, { x: 1, z: 2 });
+  rooms.disconnect(client.peer, late);
+  rooms.tick(late + 1);
+  expect(fen[0]!.status).toBe('snuffed');
+  const back = new Client(rooms, identity.room, identity.token, late + 2);
+  expect(back.view.self.snuffUsed).toBe(true);
+  for (const c of [...clients, back]) expect(c.stream.join()).not.toContain('you-snuffed');
+});
+
+test('hunt chooses the nearest living Fenfolk and prioritizes lantern, lamp, range, then readiness', () => {
+  const { rooms, clients, round, fen, hollow } = fullRoom(7);
+  const attacker = hollow[0]!;
+  const hunter = clients[attacker.seat]!;
+  const prey = fen[0]!;
+  const holder = clients[prey.seat]!;
+  expect(hunter.view.self.hunt).toBeNull();
+  rooms.tick(night);
+  for (const f of fen) Object.assign(f, { x: 4, z: 40 });
+  Object.assign(attacker, { x: 0, z: 2 });
+  Object.assign(prey, { x: 0, z: 2 + HUNT_SENSE_RANGE + 0.1 });
+  rooms.tick(night);
+  expect(hunter.view.self.hunt).toBeNull();
+  const lamp = LAMPS.find(l => round.litLamps.includes(l.id))!;
+  for (const f of fen) Object.assign(f, { x: -lamp.x, z: -lamp.z });
+  Object.assign(attacker, { x: lamp.x - 1, z: lamp.z - 3 });
+  Object.assign(prey, { x: lamp.x - 1, z: lamp.z });
+  holder.send({ t: 'lantern', on: true }, night);
+  rooms.tick(night);
+  expect(hunter.view.self.hunt).toEqual({ target: prey.id, state: 'lantern' });
+  holder.send({ t: 'lantern', on: false }, night);
+  rooms.tick(night);
+  expect(hunter.view.self.hunt?.state).toBe('lamp');
+  for (const f of fen) Object.assign(f, { x: 4, z: 40 });
+  Object.assign(attacker, { x: 0, z: 2 });
+  Object.assign(prey, { x: 3, z: 2 });
+  rooms.tick(night);
+  expect(hunter.view.self.hunt?.state).toBe('far');
+  expect(hunter.view.self.canSnuff).toBeNull();
+  Object.assign(fen[1]!, { x: 1, z: 2 });
+  rooms.tick(night);
+  expect(hunter.view.self.hunt).toEqual({ target: fen[1]!.id, state: 'ready' });
+  expect(hunter.view.self.canSnuff).toBe(fen[1]!.id);
+  hunter.send({ t: 'snuff', target: fen[1]!.id }, night);
+  rooms.tick(night);
+  for (const c of clients) expect(c.view.self.hunt).toBeNull();
+  for (const f of fen) {
+    for (const m of clients[f.seat]!.messages()) if (m.t === 'view') expect(m.self.hunt).toBeNull();
+  }
+});
+
+test('snuffing is silent through a workplace wall, ready and effective through the door', () => {
+  const { rooms, clients, fen, hollow } = fullRoom();
+  const attacker = hollow[0]!;
+  const victim = fen[0]!;
+  const client = clients[attacker.seat]!;
+  rooms.tick(night);
+  Object.assign(attacker, { x: -33, z: -16.2 });
+  Object.assign(victim, { x: -33, z: -14.8 });
+  rooms.tick(night);
+  expect(client.view.self.hunt).toEqual({ target: victim.id, state: 'far' });
+  expect(client.view.self.canSnuff).toBeNull();
+  const count = client.stream.length;
+  client.send({ t: 'snuff', target: victim.id }, night);
+  expect(client.stream).toHaveLength(count);
+  expect(victim.status).toBe('living');
+  attacker.x = victim.x = -31;
+  rooms.tick(night);
+  expect(client.view.self.hunt).toEqual({ target: victim.id, state: 'ready' });
+  expect(client.view.self.canSnuff).toBe(victim.id);
+  client.send({ t: 'snuff', target: victim.id }, night);
+  expect(victim.status).toBe('snuffed');
+});
+
+test('notches include partial work and Hollow work without disclosing identities; closing is a second clock', () => {
+  const { rooms, clients, fen, hollow, round } = fullRoom(7);
+  const worker = fen[0]!;
+  const bluffer = hollow[0]!;
+  const watcher = clients[worker.seat]!;
+  const station = PLACES.find(p => p.id === 'ferry')!.station!;
+  expect(watcher.view.notches).toBeNull();
+  for (const p of [worker, bluffer]) {
+    Object.assign(p, station);
+    p.errand!.place = 'ferry';
+    clients[p.seat]!.send({ t: 'errand', active: true });
+  }
+  rooms.tick(2);
+  expect(watcher.view.notches).toEqual({ place: 'ferry', count: 2 });
+  clients[worker.seat]!.send({ t: 'errand', active: false }, 2);
+  rooms.tick(GATHER_AFTER_SECONDS);
+  expect(round.pendingWax).toBe(0);
+  expect(watcher.view.notches).toEqual({ place: 'ferry', count: 2 });
+  expect(watcher.view.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS });
+  expect(watcher.view.remaining).toBe(PHASE_SECONDS.day - GATHER_AFTER_SECONDS);
+  rooms.tick(moot);
+  expect(watcher.view.notches).toBeNull();
+  for (const c of clients) c.send({ t: 'vote', ballot: 'empty-chair' }, moot);
+  rooms.tick(moot + 1);
+  expect(watcher.view.closing?.why).toBe('settled');
+  expect(watcher.view.remaining).toBe(PHASE_SECONDS.moot - 1);
 });
 
 test('chat and rtc share proximity and death boundaries; night refusals reveal nothing', () => {
@@ -294,7 +423,7 @@ test('living sight cuts off for distant people and traces, not for wisps', () =>
   wisp.status = 'banished';
   Object.assign(fen[0]!, { x: 0, z: 0 });
   Object.assign(fen[2]!, { x: 0, z: SIGHT_RANGE + 1 });
-  round.traces.push({ id: 'old', x: 0, z: SIGHT_RANGE + 1, residue: 'beeswax', heading: 0 });
+  round.traces.push({ id: 'old', x: 0, z: SIGHT_RANGE + 1, taken: false, residue: 'beeswax', heading: 0 });
   rooms.tick(1);
   expect(viewer.view.players[fen[2]!.seat]!.pos).toBeNull();
   expect(viewer.view.players[wisp.seat]!).toMatchObject({ pos: null, side: 'fen' });
@@ -316,7 +445,7 @@ test('lobby and over connect everyone; only the host can reset, with no role or 
   const r = host.peer.room!.round!;
   r.pendingWax = r.goal;
   r.players[1]!.status = 'banished';
-  const dawn = night + PHASE_SECONDS.night;
+  const dawn = PHASE_SECONDS.day + PHASE_SECONDS.moot + PHASE_SECONDS.night;
   rooms.tick(dawn);
   expect(host.view.phase).toBe('over');
   expect(host.view.players.every(p => p.side)).toBe(true);

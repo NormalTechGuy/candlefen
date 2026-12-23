@@ -52,14 +52,16 @@ export interface PlayerView {
 }
 
 /** Sent from the dawn after the snuffing, and to the living only within SIGHT_RANGE. */
-export interface TraceView {
-  id: string;
-  x: number;
-  z: number;
-  residue: Residue;
-  /** Direction the culprit left in, same convention as MoveInput.yaw. */
-  heading: number;
-}
+export type TraceView = { id: string; x: number; z: number } & (
+  | {
+      taken: false;
+      residue: Residue;
+      /** Direction the culprit left in, same convention as MoveInput.yaw. */
+      heading: number;
+    }
+  /** Someone collected it. The disturbed spot stays until the next dawn and says nothing of who or what. */
+  | { taken: true }
+);
 
 export interface Evidence {
   id: string;
@@ -82,6 +84,11 @@ export interface SelfView {
   errand: { place: PlaceId; progress: number; done: boolean } | null;
   evidence: Evidence[];
   canSnuff: PlayerId | null;
+  /**
+   * Hollow at night only: the nearest living Fenfolk within HUNT_SENSE_RANGE and what stands in the way.
+   * Null once the night's snuffing is spent. The interface must not name someone standing in the dark.
+   */
+  hunt: { target: PlayerId; state: 'ready' | 'far' | 'lantern' | 'lamp' } | null;
   snuffUsed: boolean;
   flickerUsed: boolean;
 }
@@ -92,6 +99,10 @@ export interface View {
   phase: Phase;
   /** Seconds left in the phase; null in the lobby and when over. */
   remaining: number | null;
+  /** Set while the phase is about to end early. Cancelled if a ballot changes or people leave the moothouse. */
+  closing: { why: 'settled' | 'gathered'; seconds: number } | null;
+  /** By day, how many people have worked today at the place the viewer stands in. Hollow errands count too. */
+  notches: { place: PlaceId; count: number } | null;
   day: number;
   seats: number;
   host: PlayerId;
@@ -113,6 +124,8 @@ export type GameEvent =
   | { kind: 'dawn'; lost: { id: PlayerId; near: PlaceId }[]; waxAdded: number }
   | { kind: 'verdict'; banished: PlayerId | null; side?: Side }
   | { kind: 'snuffed-you' }
+  /** Sent to the culprit alone, never to partners, wisps or Fenfolk. */
+  | { kind: 'you-snuffed' }
   | { kind: 'flicker'; lamp: string }
   | { kind: 'errand-done'; place: PlaceId };
 

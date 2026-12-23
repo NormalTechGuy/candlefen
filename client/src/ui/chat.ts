@@ -1,10 +1,39 @@
 import { CHAT_MAX } from '../../../shared/constants.ts';
 import type { ServerMsg, View } from '../../../shared/protocol.ts';
 import type { Game } from '../contracts.ts';
-import { button, el, field } from './dom.ts';
+import { button, el, field, status } from './dom.ts';
 import { keyName } from './rules.ts';
 
 const channels = { near: 'Nearby', wisp: 'Wisps', lobby: 'Lobby', moot: 'Moot' };
+
+type Line = { speaker: string; channel: string; text: string };
+type Entry = Line | { divider: string };
+
+export class ChatHistory {
+  private round = 0;
+  readonly entries: Entry[] = [];
+
+  startRound() {
+    this.append({ divider: `Round ${++this.round}` });
+  }
+
+  append(line: Entry) {
+    if (this.entries.length === 80) this.entries.shift();
+    this.entries.push(line);
+  }
+
+  get preview() {
+    const last = this.entries.at(-1);
+    return last && 'speaker' in last ? last : null;
+  }
+}
+
+function renderMessage(line: Entry) {
+  if ('divider' in line) return el('div', 'divider', line.divider);
+  const row = el('p');
+  row.append(el('span', 'muted', `${line.channel} · `), el('bdi', '', line.speaker), ': ', line.text);
+  return row;
+}
 
 export function chat(game: Game, open: () => void, close: () => void) {
   const box = el('section', 'chat');
@@ -14,6 +43,8 @@ export function chat(game: Game, open: () => void, close: () => void) {
   const log = el('div', 'chat-log');
   log.setAttribute('role', 'log');
   log.tabIndex = 0;
+  const history = new ChatHistory();
+  const preview = status('chat-preview');
   const entry = field('Message', CHAT_MAX, 'Say something…');
   const form = el('form');
   const channel = el('span', 'eyebrow');
@@ -24,7 +55,7 @@ export function chat(game: Game, open: () => void, close: () => void) {
   const line = el('div', 'join');
   line.append(entry, send);
   form.append(header, line);
-  box.append(log, form, launch);
+  box.append(preview, log, form, launch);
   form.onsubmit = event => {
     event.preventDefault();
     const text = entry.value.trim();
@@ -40,6 +71,12 @@ export function chat(game: Game, open: () => void, close: () => void) {
   let active = false;
   return {
     box, entry,
+    startRound() {
+      history.startRound();
+      preview.replaceChildren();
+      log.replaceChildren();
+      clear();
+    },
     update(view: View, writing: boolean, voting: boolean) {
       const lobby = view.phase === 'lobby' || view.phase === 'over';
       const next = lobby ? channels.lobby : view.self.status !== 'living' ? channels.wisp : view.phase === 'moot' ? channels.moot : channels.near;
@@ -53,8 +90,10 @@ export function chat(game: Game, open: () => void, close: () => void) {
         channel.textContent = `To ${next}`;
         box.classList.toggle('writing', writing);
         form.hidden = !writing;
-        log.tabIndex = writing ? 0 : -1;
-        log.scrollTop = log.scrollHeight;
+        if (writing) {
+          log.replaceChildren(...history.entries.map(renderMessage));
+          log.scrollTop = log.scrollHeight;
+        }
       }
       const caption = `${keyName(game.settings.keys.chat)} · ${next}`;
       if (key.textContent !== caption) key.textContent = caption;
@@ -63,14 +102,19 @@ export function chat(game: Game, open: () => void, close: () => void) {
       launch.hidden = writing || (!voting && !lobby);
     },
     push(message: Extract<ServerMsg, { t: 'chat' }>, view: View) {
-      const row = el('p');
-      const name = view.players.find(p => p.id === message.from)?.name ?? 'Visitor';
-      row.append(el('span', 'muted', `${channels[message.channel]} · `), el('bdi', '', name), ': ', message.text);
-      const scroll = !active || log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
-      log.append(row);
-      if (log.childElementCount > 80) log.firstElementChild!.remove();
+      const speaker = view.players.find(p => p.id === message.from)?.name ?? 'Visitor';
+      history.append({ speaker, channel: channels[message.channel], text: message.text });
+      const line = history.preview!;
+      const heading = el('div');
+      heading.append(el('span', 'muted', `${line.channel} · `), el('bdi', '', line.speaker));
+      preview.replaceChildren(heading, el('p', '', line.text));
+      if (active) {
+        const scroll = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+        log.append(renderMessage(line));
+        if (log.childElementCount > 80) log.firstElementChild!.remove();
+        if (scroll) log.scrollTop = log.scrollHeight;
+      }
       box.classList.add('recent');
-      if (scroll) log.scrollTop = log.scrollHeight;
       clearTimeout(timer);
       timer = window.setTimeout(clear, 7000);
     },

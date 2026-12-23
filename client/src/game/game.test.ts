@@ -1,7 +1,7 @@
 import { PerspectiveCamera } from 'three';
 import { expect, test } from 'vitest';
-import { INPUT_DT, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
-import { LAMPS, PLACES } from '../../../shared/layout.ts';
+import { INPUT_DT, PLAYER_RADIUS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
+import { DOOR_WIDTH, LAMPS, PLACES, stepMove } from '../../../shared/layout.ts';
 import type { ClientMsg, View } from '../../../shared/protocol.ts';
 import { Controller } from './controller.ts';
 import { chooseFocus } from './focus.ts';
@@ -16,17 +16,17 @@ function day(): View {
     self: {
       id: 'p', x: eye.x, z: eye.z, ackSeq: 0, side: 'fen', status: 'living', oil: 40, residue: [],
       errand: { place: 'chandlery', progress: 0, done: false }, evidence: [],
-      canSnuff: null, snuffUsed: false, flickerUsed: false,
+      canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false,
     },
     players: [{ id: 'p', seat: 0, name: 'Alder', status: 'living', connected: true, working: false,
       bot: false, lantern: false, pos: { x: eye.x, z: eye.z, yaw: 0, moving: false } }],
-    traces: [], litLamps: [], shown: [], ballots: {}, outcome: null,
+    traces: [], litLamps: [], shown: [], ballots: {}, outcome: null, closing: null, notches: null,
   };
 }
 
 test('fixed steps interpolate between the last two simulation states', () => {
   const sim = new Prediction();
-  sim.reset({ x: 0, z: 0, ackSeq: 0 }, false);
+  sim.reset({ x: 2, z: 0, ackSeq: 0 }, false);
   sim.step(1, 0, 0, false);
   expect(sim.render(0.25, INPUT_DT).z).toBeCloseTo(-WALK_SPEED * INPUT_DT / 4);
   expect(sim.current.z).toBeCloseTo(-WALK_SPEED * INPUT_DT);
@@ -34,20 +34,47 @@ test('fixed steps interpolate between the last two simulation states', () => {
 
 test('a skipped ack replays only newer inputs; duplicate and late acks never double a step', () => {
   const sim = new Prediction();
-  sim.reset({ x: 0, z: 0, ackSeq: 10 }, false);
+  sim.reset({ x: 2, z: 0, ackSeq: 10 }, false);
   sim.step(1, 0, 0, false);
   sim.step(1, 0, 0, true);
   sim.step(0, 1, 0, true);
-  const afterDrop = { x: 0, z: -0.1, ackSeq: 12 };
+  const afterDrop = { x: 2, z: -0.1, ackSeq: 12 };
   sim.reconcile(afterDrop);
   sim.reconcile(afterDrop);
   sim.reconcile({ x: 3, z: -0.05, ackSeq: 11 });
-  expect(sim.current.x).toBeCloseTo(RUN_SPEED * INPUT_DT);
+  expect(sim.current.x).toBeCloseTo(2 + RUN_SPEED * INPUT_DT);
   expect(sim.current.z).toBeCloseTo(-0.1);
-  sim.reconcile({ x: 0, z: -0.1, ackSeq: 13 });
-  expect(sim.current.x).toBe(0);
-  expect(sim.render(1, INPUT_DT).x).toBeGreaterThan(0);
-  expect(sim.render(1, 0.6).x).toBeCloseTo(0, 4);
+  sim.reconcile({ x: 2, z: -0.1, ackSeq: 13 });
+  expect(sim.current.x).toBe(2);
+  expect(sim.render(1, INPUT_DT).x).toBeGreaterThan(2);
+  expect(sim.render(1, 0.6).x).toBeCloseTo(2, 4);
+});
+
+test('100 ms late snapshots cause no camera jumps on a running slide past a jamb or a post', () => {
+  const lamp = LAMPS.find(l => l.id === 'ferry-post')!;
+  for (const start of [
+    { x: DOOR_WIDTH / 2 - PLAYER_RADIUS + 0.16, z: 8 },
+    { x: lamp.x - 0.17, z: lamp.z + 1.5 },
+  ]) {
+    const sim = new Prediction();
+    sim.reset({ ...start, ackSeq: 0 }, false);
+    const history = [start];
+    let largestCorrection = 0;
+    for (let seq = 1; seq <= 42; seq++) {
+      const input = sim.step(1, 0, 0, true);
+      history.push(stepMove(history[seq - 1]!, input, false));
+      const ackSeq = seq - Math.round(0.1 / INPUT_DT);
+      const { x, z } = sim.render(0.5, INPUT_DT);
+      if (ackSeq > 0 && ackSeq % 4 === 0) {
+        sim.reconcile({ ...history[ackSeq]!, ackSeq });
+        const after = sim.render(0.5, 0);
+        largestCorrection = Math.max(largestCorrection, Math.hypot(x - after.x, z - after.z));
+      }
+    }
+    expect(sim.current.z).toBeLessThan(start.z - 2.6);
+    expect(sim.current.x).toBeLessThan(start.x - 0.1);
+    expect(largestCorrection).toBe(0);
+  }
 });
 
 test('rejoining discards old pending steps and restarts sequence at the server ack', () => {
@@ -63,7 +90,7 @@ test('rejoining discards old pending steps and restarts sequence at the server a
 
 test('looking down selects the trace; otherwise an errand in reach keeps focus whichever way one faces', () => {
   const view = day();
-  view.traces = [{ ...station, id: 'scale', residue: 'eel-scale', heading: 0 }];
+  view.traces = [{ ...station, id: 'scale', taken: false, residue: 'eel-scale', heading: 0 }];
   expect(chooseFocus(view, eye, 0, 0)).toEqual({ kind: 'errand' });
   expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'trace', id: 'scale' });
   expect(chooseFocus(view, eye, Math.PI, -0.4)).toEqual({ kind: 'errand' });
@@ -72,7 +99,24 @@ test('looking down selects the trace; otherwise an errand in reach keeps focus w
   expect(chooseFocus(view, eye, 0, -0.83)).toBeNull();
 });
 
-test('only the server-selected vulnerable player can be snuffed and not through a wall', () => {
+test('searched patches lose to a live trace, an aimed station and a vulnerable target', () => {
+  const view = day();
+  view.traces = [{ ...station, id: 'spent', taken: true }];
+  expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'errand' });
+  view.self.errand = null;
+  expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'searched', id: 'spent' });
+  expect(chooseFocus(view, eye, 0, 0)).toBeNull();
+  view.traces.push({ ...station, x: station.x + 0.3, id: 'live', taken: false, residue: 'eel-scale', heading: 1 });
+  expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'trace', id: 'live' });
+  view.traces.pop();
+  view.phase = 'night';
+  view.self.side = 'hollow';
+  view.self.canSnuff = 'b';
+  view.players.push({ ...view.players[0]!, id: 'b', pos: { ...station, x: station.x + 0.2, yaw: 0, moving: false } });
+  expect(chooseFocus(view, eye, 0, -0.83)).toEqual({ kind: 'snuff', target: 'b' });
+});
+
+test('a server-selected snuff wins even facing away, but never through a wall or twice', () => {
   const view = day();
   view.phase = 'night';
   view.self.side = 'hollow';
@@ -82,8 +126,12 @@ test('only the server-selected vulnerable player can be snuffed and not through 
   expect(chooseFocus(view, here, 0, 0)).toBeNull();
   view.self.canSnuff = 'b';
   expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'snuff', target: 'b' });
-  pos.z = 4.65;
-  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  view.traces = [{ id: 'strands', x: 3, z: 5.1, taken: false, residue: 'eel-scale', heading: 0 }];
+  expect(chooseFocus(view, here, 0, -0.95)).toEqual({ kind: 'snuff', target: 'b' });
+  expect(chooseFocus(view, here, Math.PI, 0)).toEqual({ kind: 'snuff', target: 'b' });
+  view.self.snuffUsed = true;
+  expect(chooseFocus(view, here, 0, -0.95)).toEqual({ kind: 'trace', id: 'strands' });
+  view.self.snuffUsed = false;
   pos.z = 7.6;
   expect(chooseFocus(view, here, Math.PI, 0)).toBeNull();
 });
@@ -166,7 +214,7 @@ test('an errand survives looking away, ends once out of reach, and does not resu
 test('lantern and trace commands fire on press rather than repeating while held', () => {
   const { messages, view, controller, target, press } = controls();
   view.phase = 'night';
-  view.traces = [{ ...station, id: 'scale', residue: 'eel-scale', heading: 0 }];
+  view.traces = [{ ...station, id: 'scale', taken: false, residue: 'eel-scale', heading: 0 }];
   target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 0, movementY: 410 }));
   controller.update(INPUT_DT, view);
   press('KeyF');
@@ -174,6 +222,18 @@ test('lantern and trace commands fire on press rather than repeating while held'
   press('KeyE');
   press('KeyE');
   expect(messages).toEqual([{ t: 'lantern', on: true }, { t: 'take-trace', id: 'scale' }]);
+  controller.dispose();
+});
+
+test('looking at a searched patch shows it but pressing interact sends no claim', () => {
+  const { target, controller, view, press, messages } = controls();
+  view.self.errand = null;
+  view.traces = [{ ...station, id: 'spent', taken: true }];
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 0, movementY: 410 }));
+  controller.update(0, view);
+  expect(controller.focus).toEqual({ kind: 'searched', id: 'spent' });
+  press('KeyE');
+  expect(messages).toEqual([]);
   controller.dispose();
 });
 

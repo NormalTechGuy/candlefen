@@ -9,6 +9,8 @@ function carving(box: string, paths: string, style = ''): SVGSVGElement {
 }
 
 const cuts = {
+  ring: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="7"/><path d="M12 8V16M8 12H16"/>',
+  exposed: '<path d="M12 2L23 21H1ZM12 8V14M12 16V18"/>',
   candle: '<path d="M13 1Q5 9 12 11Q17 10 13 1M8 13L10 12H16L15 21H8Z M5 22H19"/>',
   day: '<circle cx="12" cy="12" r="5"/><path d="M12 0V5M12 19V24M0 12H5M19 12H24M4 4L7 7M17 17L20 20M4 20L7 17M17 7L20 4"/>',
   night: '<path d="M15 2A10 10 0 1 0 22 16A10 10 0 0 1 15 2Z M18 5V11M15 8H21"/>',

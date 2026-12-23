@@ -1,4 +1,4 @@
-import { BOARDWALKS, DOOR_WIDTH, LAMPS, PLACES, WALLS } from '../../../shared/layout.ts';
+import { BOARDWALKS, DOOR_WIDTH, LAMP_POST_RADIUS, LAMPS, PLACES, WALLS } from '../../../shared/layout.ts';
 import type { Place, Rect } from '../../../shared/layout.ts';
 import type { PlaceId } from '../../../shared/protocol.ts';
 import { bark, brass, Carving, cos, flax, iron, sin, Skin, TAU, wood } from './carve.ts';
@@ -91,8 +91,8 @@ export function boardwalks() {
     if (i >= floors.length || d === PLACES.find(p => p.id === 'ferry')!.floor) rails(c,d);
   }
   for (const {x,z} of LAMPS) {
-    c.rod([x,-1.7,z],[x,1.75,z],.145,.097,bark);
-    c.turn(x,1.53,z,.128,.14,.13,brass);
+    c.rod([x,-1.7,z],[x,1.75,z],LAMP_POST_RADIUS,LAMP_POST_RADIUS,bark);
+    c.turn(x,1.53,z,LAMP_POST_RADIUS+.015,LAMP_POST_RADIUS+.021,.13,brass);
     c.turn(x,1.66,z,.14,.28,.125,iron,Skin.Grain,1,6);
     c.turn(x,2.31,z,.34,.079,.24,iron,Skin.Grain,1,6);
     c.turn(x,2.55,z,.084,0,.19,brass);
@@ -218,7 +218,7 @@ export function house(c: Carving, place: Place) {
       return p;
     };
     // A projecting trade charm can be read even when viewed along the wall.
-    const hook=1.29;
+    const hook=w+.38;
     c.beam(outer(hook,2.69,.14),outer(hook,2.69,1.01),.089,.116,bark);
     c.beam(outer(hook,2.28,.14),outer(hook,2.69,.68),.062,.066,wood);
     c.rod(outer(hook,2.69,.887),outer(hook,2.34,.887),.019,.019,brass);

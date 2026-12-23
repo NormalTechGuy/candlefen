@@ -9,6 +9,8 @@ import { protectedByLamp } from '../../../shared/rules.ts';
 import type { CreateActors } from '../contracts.ts';
 import { flame, haloTexture, hands } from './lantern.ts';
 import { puppet } from './pose.ts';
+import { separate } from './spacing.ts';
+import { SnuffMotion } from './snuff.ts';
 
 // All per-figure geometries and materials are local to one tree; the halo texture is shared.
 function disposeTree(root: Object3D): void {
@@ -47,19 +49,26 @@ function label(name: string) {
 /** A wave goes over the eyes as the last flame gutters; no wound or body. */
 function waterVeil() {
   const age = { value: 0 };
+  const edge = { value: 0 };
   const material = new ShaderMaterial({
-    uniforms: { age }, transparent: true, depthWrite: false, depthTest: false,
+    uniforms: { age, edge }, transparent: true, depthWrite: false, depthTest: false,
     vertexShader: `varying vec2 st;
       void main() { st = uv; gl_Position = vec4(position.xy, 0., 1.); }`,
     fragmentShader: `varying vec2 st;
-      uniform float age;
+      uniform float age, edge;
       void main() {
         float x = st.x * 13.;
         float wave = .04*sin(x+age*6.) + .012*sin(x*2.2-age*8.);
         float depth = smoothstep(.0,.57,age)*1.2 - .08 + wave - st.y;
-        float rim = exp(-105.*abs(depth));
+        if (edge > 0.) {
+          vec2 p = abs(st * 2. - 1.);
+          float tide = .022*sin(st.y*14.+age*9.) + wave + .007*sin(st.x*63.-age*7.);
+          depth = dot(p*p, p*p) - 1.17 + edge * (.5 + tide*2.6);
+        }
+        float rim = exp(-(edge > 0. ? 36. : 105.)*abs(depth));
         vec3 water = vec3(.003,.015,.018) + vec3(.09,.24,.21)*rim;
-        gl_FragColor = vec4(water, smoothstep(-.02,.04,depth)*.97*(1.-smoothstep(.68,1.75,age)));
+        float opacity = edge > 0. ? .9 * edge : .97 * (1.-smoothstep(.68,1.75,age));
+        gl_FragColor = vec4(water, smoothstep(-.02,.04,depth)*opacity);
         #include <colorspace_fragment>
       }`,
   });
@@ -67,7 +76,7 @@ function waterVeil() {
   sheet.frustumCulled = false;
   sheet.visible = false;
   sheet.renderOrder = 100;
-  return { sheet, age };
+  return { sheet, age, edge };
 }
 
 class Person {
@@ -76,9 +85,15 @@ class Person {
   readonly wisp;
   readonly tag;
   fade = 0;
+  readonly pos: Vector3;
+  readonly screen = new Vector3();
+  halfWidth = 0;
+  halfHeight = 0;
+  depth = 0;
 
   constructor(readonly seat: number, readonly name: string, halo: CanvasTexture) {
     this.model = puppet(seat);
+    this.pos = this.model.root.position;
     this.wisp = flame(halo, true);
     this.tag = label(name);
     this.root.add(this.model.root, this.wisp.root, this.tag.sprite);
@@ -90,7 +105,8 @@ export const createActors: CreateActors = (game, scene, camera) => {
   const people = new Map<string, Person>();
   const first = hands(halo);
   const veil = waterVeil();
-  camera.add(first.rig, first.free, veil.sheet);
+  const snuff = new SnuffMotion();
+  camera.add(first.rig, first.free, first.spark, veil.sheet);
   const handLight = new PointLight(0xffb559, 0, 5.2);
   const near = [new PointLight(0xffbc60, 0, 5), new PointLight(0xffbc60, 0, 5)];
   const contacts = new InstancedMesh(new PlaneGeometry(1.76, 1.45).rotateX(-Math.PI / 2), new MeshBasicMaterial({
@@ -104,6 +120,12 @@ export const createActors: CreateActors = (game, scene, camera) => {
   const delta = new Vector3();
   const prior = new Vector3();
   const forward = new Vector3();
+  const right = new Vector3();
+  const cameraBody = { seat: 0, pos: camera.position };
+  const bodies: (typeof cameraBody)[] = [];
+  const tags: Person[] = [];
+  let aimed: Person | null = null;
+  const priority = (a: Person, b: Person) => Number(b === aimed) - Number(a === aimed) || a.depth - b.depth;
   const clip = new Matrix4();
   const frustum = new Frustum();
   const bounds = new Sphere(new Vector3(), 1.4);
@@ -118,9 +140,11 @@ export const createActors: CreateActors = (game, scene, camera) => {
   let tilt = 0;
   let work = 0;
   let gutter = 0;
+  let drowning = false;
   const unsubscribe = game.onMessage(msg => {
+    snuff.receive(msg);
     if (msg.t === 'event' && msg.event.kind === 'snuffed-you') {
-      veil.sheet.visible = true;
+      drowning = true;
       veil.age.value = 0;
       gutter = 0.5;
     }
@@ -154,10 +178,12 @@ export const createActors: CreateActors = (game, scene, camera) => {
     const wisp = view.self.status !== 'living';
     const roaming = view.phase === 'day' || view.phase === 'night';
     const reduced = game.settings.reducedFlicker;
-    if (veil.sheet.visible) {
-      veil.age.value += dt;
-      if (veil.age.value > 1.75) veil.sheet.visible = false;
-    }
+    snuff.update(dt);
+    if (drowning || snuff.water > 0) veil.age.value += dt;
+    if (drowning && veil.age.value > 1.75) drowning = false;
+    veil.edge.value = snuff.water;
+    veil.sheet.visible = drowning || snuff.water > 0;
+    first.spark.visible = snuff.flame > 0 && roaming && !wisp;
     gutter = Math.max(0, gutter - dt);
     first.rig.visible = roaming && (!wisp || gutter > 0);
     first.free.visible = roaming && !wisp;
@@ -191,6 +217,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
     first.free.position.set((-0.415 * aspect + work * 0.2) * scale,
       (-0.42 + bob * Math.sin(stride) * 0.022 + work * (0.121 + 0.036 * Math.sin(time * 6.8))) * scale, -0.193 - work * 0.043);
     first.free.rotation.set(-0.16 + work * 0.17, -0.19, -0.28);
+    first.closeOverFlame(snuff, scale);
     const pulse = first.light.update(time, lit || gutter > 0, view.self.oil / LANTERN_OIL_SECONDS, reduced, view.phase === 'night');
     if (lit || gutter > 0) {
       const strength = gutter > 0 ? gutter * 2 * (reduced ? 1 : 0.7 + 0.3 * Math.sin(time * 29)) : 1;
@@ -198,6 +225,47 @@ export const createActors: CreateActors = (game, scene, camera) => {
       handLight.intensity = 3.9 * pulse * strength;
       handLight.position.set(0.09, -0.06, -0.18);
       camera.localToWorld(handLight.position);
+    } else if (first.spark.visible) {
+      handLight.color.copy(flameColor);
+      handLight.intensity = 0.54 * snuff.flame;
+      handLight.position.copy(first.spark.position);
+      camera.localToWorld(handLight.position);
+    }
+  }
+
+  // Prioritise the seat in the sightline, then nearer names. These rectangles
+  // are in projected coordinates, so FOV and text-scale changes are included.
+  function arrangeNames(moot: boolean) {
+    tags.sort(priority);
+    const projection = camera.projectionMatrix.elements;
+    for (let i = 0; i < tags.length; i++) {
+      const actor = tags[i]!;
+      const { sprite, aspect } = actor.tag;
+      const focused = actor === aimed;
+      const size = (0.079 + 0.026 * actor.depth) * game.settings.textScale * (focused ? 1.2 : 1);
+      sprite.scale.set(aspect * size, size, 1);
+      sprite.material.opacity *= moot && !focused ? 0.53 : 1;
+      sprite.material.depthTest = !moot;
+      actor.halfHeight = projection[5] * size / (2 * actor.depth);
+      actor.halfWidth = projection[0] * size * aspect / (2 * actor.depth);
+      const screen = actor.screen.copy(sprite.position).add(actor.root.position).project(camera);
+      if (focused) {
+        screen.x = Math.max(actor.halfWidth - 1, Math.min(1 - actor.halfWidth, screen.x));
+        screen.y = Math.max(actor.halfHeight - 1, Math.min(1 - actor.halfHeight, screen.y));
+        sprite.position.copy(screen).unproject(camera).sub(actor.root.position);
+      }
+      for (let j = 0; j < i; j++) {
+        const front = tags[j]!;
+        if (!front.tag.sprite.visible) continue;
+        const horizontal = Math.abs(screen.x - front.screen.x) - actor.halfWidth - front.halfWidth;
+        const vertical = Math.abs(screen.y - front.screen.y) - actor.halfHeight - front.halfHeight;
+        const gap = Math.max(horizontal, vertical);
+        if (gap <= 0) {
+          sprite.visible = false;
+          break;
+        }
+        sprite.material.opacity *= Math.min(1, gap / 0.018);
+      }
     }
   }
 
@@ -207,6 +275,11 @@ export const createActors: CreateActors = (game, scene, camera) => {
       const at = performance.now();
       if (view !== lastView) record(view, at);
       camera.getWorldDirection(forward);
+      right.set(-forward.z, 0, forward.x).normalize();
+      tags.length = 0;
+      aimed = null;
+      let bestAim = 0.03;
+      const moot = view.phase === 'moot';
       frustum.setFromProjectionMatrix(clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
       frameParity ^= 1;
       let a = Infinity;
@@ -215,18 +288,29 @@ export const createActors: CreateActors = (game, scene, camera) => {
       contacts.count = 0;
       const castLight = game.settings.quality !== 'low';
       let self: PlayerView | undefined;
+      // Separate at render time, not snapshot time: a fast runner can cover
+      // almost a body width in the remote interpolation delay.
+      bodies.length = 0;
       for (const p of view.players) {
         if (p.id === view.self.id) {
           self = p;
+          cameraBody.seat = p.seat;
+          if (p.status === 'living') bodies.push(cameraBody);
           continue;
         }
         const actor = people.get(p.id);
         if (!actor) continue;
-        const { model, tag, wisp } = actor;
+        actor.model.sample(at);
+        if (p.pos && p.status === 'living') bodies.push(actor);
+      }
+      for (const p of view.players) {
+        const actor = people.get(p.id);
+        if (!actor) continue;
+        const { model, tag, wisp, pos } = actor;
         actor.fade = Math.max(0, Math.min(1, actor.fade + dt * (p.pos ? 7 : -6)));
-        model.sample(at);
-        const pos = model.root.position;
-        bounds.center.set(pos.x, 1.18, pos.z);
+        if (p.status !== 'living' || moot) actor.root.position.set(0, 0, 0);
+        else if (p.pos) separate(actor.root.position, actor, bodies, right, dt);
+        bounds.center.set(pos.x, 1.18, pos.z).add(actor.root.position);
         actor.root.visible = actor.fade > 0 && frustum.intersectsSphere(bounds);
         if (!actor.root.visible) continue;
         const spirit = p.status !== 'living';
@@ -238,7 +322,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
           model.material.needsUpdate = true;
         }
         if (!spirit) {
-          contact.makeScale(actor.fade, 1, actor.fade).setPosition(pos.x, 0.019, pos.z);
+          contact.makeScale(actor.fade, 1, actor.fade).setPosition(bounds.center.x, 0.019, bounds.center.z);
           contacts.setMatrixAt(contacts.count++, contact);
         }
         wisp.root.visible = spirit;
@@ -250,15 +334,24 @@ export const createActors: CreateActors = (game, scene, camera) => {
         }
         tag.sprite.position.copy(pos);
         tag.sprite.position.y = spirit ? 2.67 : 1.73 * model.height + (view.phase === 'moot' ? 0.22 : 0.53);
-        delta.subVectors(tag.sprite.position, camera.position);
+        delta.copy(tag.sprite.position).add(actor.root.position).sub(camera.position);
         const distance = delta.length();
-        // In the dark the living see a shape, not a name: light protects people but also identifies them.
-        const recognised = view.phase !== 'night' || view.self.status !== 'living' || p.lantern || protectedByLamp(view.litLamps, pos);
-        tag.sprite.visible = recognised && distance < 8 && delta.dot(forward) > 0 && view.phase !== 'lobby';
+        // The cosmetic separation must never reveal a name across the edge of a lamp's pool.
+        const recognised = view.phase !== 'night' || view.self.status !== 'living' || p.lantern ||
+          (p.pos !== null && protectedByLamp(view.litLamps, p.pos));
+        actor.depth = delta.dot(forward);
+        tag.sprite.visible = recognised && (moot || distance < 8) && actor.depth > 0.1 && view.phase !== 'lobby';
         if (tag.sprite.visible) {
-          const size = (0.079 + 0.026 * distance) * game.settings.textScale;
-          tag.sprite.scale.set(tag.aspect * size, size, 1);
-          tag.sprite.material.opacity = actor.fade * Math.min(1, (8 - distance) * 1.6);
+          tag.sprite.material.opacity = actor.fade * (moot ? 1 : Math.min(1, (8 - distance) * 1.6));
+          tags.push(actor);
+          if (moot && !spirit) {
+            delta.subVectors(bounds.center, camera.position);
+            const error = 1 - delta.dot(forward) / delta.length();
+            if (error < bestAim) {
+              aimed = actor;
+              bestAim = error;
+            }
+          }
         }
         model.spill.w = 0;
         if (!model.lamp.visible || spirit) continue;
@@ -276,6 +369,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
           secondNear = actor;
         }
       }
+      if (tags.length) arrangeNames(moot);
       for (let i = 0; i < near.length; i++) {
         const light = near[i]!;
         light.visible = castLight;
@@ -302,6 +396,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
       disposeTree(contacts);
       disposeTree(first.rig);
       disposeTree(first.free);
+      disposeTree(first.spark);
       disposeTree(veil.sheet);
       halo.dispose();
     },

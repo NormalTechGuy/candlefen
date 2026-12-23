@@ -1,4 +1,4 @@
-import { canStand, seatPosition } from '../../../shared/layout.ts';
+import { canStand, GREAT_CANDLE_RADIUS, seatPosition } from '../../../shared/layout.ts';
 import type { Place } from '../../../shared/layout.ts';
 import type { TraceView } from '../../../shared/protocol.ts';
 import { bark, brass, Carving, cos, flax, iron, sin, Skin, TAU, wood } from './carve.ts';
@@ -67,13 +67,14 @@ function chamber(c:Carving, glow: Glow[]) {
   c.box(6.17,1.18,0,.15,1.01,.72,0x573328);
   ring(c,0,0,3.47,.071,brass,1.3); ring(c,0,0,3.3,.022,brass,1);
   ring(c,0,0,1.32,.069,brass,1);
-  c.turn(0,.014,0,1.02,.89,.142,bark); c.turn(0,.158,0,.831,.557,.161,brass,Skin.Peat);
+  c.turn(0,.014,0,GREAT_CANDLE_RADIUS,GREAT_CANDLE_RADIUS-.024,.142,bark);
+  c.turn(0,.158,0,GREAT_CANDLE_RADIUS-.029,.557,.161,brass,Skin.Peat);
   c.turn(0,.32,0,.592,.671,.093,iron); c.turn(0,.416,0,.664,.46,.071,cream,Skin.Wax);
   for (let i=0;i<16;i++) {
     const t=i*TAU/16;
     const at = (r:number,h:number):P => [sin(t)*r,h,cos(t)*r];
     c.face(at(1.54,.013),[sin(t+.049)*1.77,.013,cos(t+.049)*1.77],at(i%2 ? 2.24:2.91,.013),[sin(t-.049)*1.77,.013,cos(t-.049)*1.77],brass,Skin.Peat,1.43);
-    if (i%2 === 0) votive(c,glow,...at(.749,.21),.134+c.rand()*.12);
+    if (i%2 === 0) votive(c,glow,...at(GREAT_CANDLE_RADIUS-.099,.17),.154+c.rand()*.12);
     c.beam(at(2.7,3.19),[sin(t+TAU/16)*2.7,3.19,cos(t+TAU/16)*2.7],.169,.134,bark);
     if (i%4 === 0) c.rod(at(2.7,3.2),at(1.28,6.54),.037,.037,iron,5);
     else votive(c,glow,...at(2.7,3.25),.18+c.rand()*.3);
@@ -152,23 +153,36 @@ export function furnish(c:Carving, place:Place, glow: Glow[]) {
   const {x,z} = place.station, {x0,x1,z1,z0} = place.floor;
   const sx = x>(x0+x1)/2 ? 1 : -1, sz = z>(z0+z1)/2 ? 1 : -1;
   const xw = x+sx*1.46, zw = z+sz*1.42;
-  ring(c,x,z,1,.07,brass,2.4,12); ring(c,x,z,.86,.023,cream,1.67,12);
+  // Open chevrons, not a second protection ring around the bench.
+  for (const d of [-1,1]) for (const e of [-1,1]) {
+    const tip:P=[x+d*.91,.009,z];
+    const end:P=[x+d*.46,.009,z+e*.47];
+    c.face(tip,end,[end[0]-.061*d,.009,end[2]],[tip[0]-.115*d,.009,z],brass,Skin.Wax,2.4);
+  }
   for (const a of [-1,1]) {
     c.box(x+a*1.1,.397,z+sz*.81,.159,.794,.47,bark);
     c.beam([x-1.33,.822,z+sz*.84+a*.226],[x+1.33,.822,z+sz*.84+a*.226],.441,.123,wood);
     c.beam([x+a*1.14,.044,z+sz*.84],[x+a*.64,.773,z+sz*.84],.084,.098,bark);
   }
   for (let i=0;i<3;i++) votive(c,glow,x-sx*.94,.885,z+sz*(.64+i*.211),.148+.312*c.rand());
-  // All errand benches bear the same brass oath-knot over their particular tools.
-  c.beam([x+sx*1.18,.86,z+sz*1.11],[x+sx*1.18,2.45,z+sz*1.11],.086,.092,bark);
-  c.beam([x+sx*1.36,2.32,z+sz*1.11],[x-sx*.33,2.32,z+sz*1.11],.092,.099,bark);
-  c.rod([x,2.31,z+sz*1.11],[x,2.08,z+sz*1.11],.023,.023,brass);
+  // The tally hangs above the oath-knot. Only the lower, worn edge bears old scars.
+  const rail=z+sz*1.11;
   for (const d of [-1,1]) {
-    c.beam([x,2.11,z+sz*1.11],[x+.21*d,1.77,z+sz*1.11],.041,.046,brass,Skin.Wax,1,0,4);
-    c.beam([x+.21*d,1.77,z+sz*1.11],[x,1.53,z+sz*1.11],.041,.046,brass,Skin.Wax,1,0,4);
+    c.beam([x+d*1.18,.86,rail],[x+d*1.18,2.67,rail],.094,.124,bark);
+    c.turn(x+d*1.18,2.55,rail,.097,.017,.21,brass);
+    c.beam([x,1.99,rail],[x+.177*d,1.719,rail],.041,.046,brass,Skin.Wax,1,0,4);
+    c.beam([x+.177*d,1.719,rail],[x,1.51,rail],.041,.046,brass,Skin.Wax,1,0,4);
   }
-  c.turn(x,1.68,z+sz*1.11,.062,0,.244,cream,Skin.Wax,8);
-  glow.push([x,1.79,z+sz*1.11,.76]);
+  c.beam([x-1.29,2.31,rail],[x+1.29,2.31,rail],.112,.606,0x603c2f);
+  c.beam([x-1.2,2.61,rail],[x+1.2,2.61,rail],.155,.064,wood);
+  c.beam([x-1.21,2.01,rail],[x+1.21,2.01,rail],.143,.078,bark);
+  for (let j=0;j<12;j++) {
+    const px=x-1.02+.17*j, h=2.135+c.rand()*.087;
+    c.beam([px,h,rail-sz*.059],[px+.107,h-.066,rail-sz*.059],.011,.032,0x302726);
+    if (j%3===1) c.beam([px-.06,h-.067,rail-sz*.06],[px+.185,h+.038,rail-sz*.06],.011,.021,0x8e7764);
+  }
+  c.turn(x,1.648,rail,.052,0,.207,cream,Skin.Wax,8);
+  glow.push([x,1.72,rail,.64]);
   switch (place.id) {
     case 'chandlery': {
       dippingRack(c,x-sx*3.76,zw,false,-sz);
@@ -275,8 +289,46 @@ export function furnish(c:Carving, place:Place, glow: Glow[]) {
 }
 const bronzePot = 0x89482a;
 
+/** Two banks of five. The dark lip and splintered pale facets read as cuts, not paint. */
+export function tally(count:number) {
+  const c=new Carving(632);
+  c.beam([-1.104,0,-.014],[1.104,0,-.014],.026,.521,0x71452e);
+  for(const x of [-1.052,1.052]) for(const y of [-.187,.187]) {
+    c.rod([x,y,0],[x,y,.028],.032,.024,brass,6,Skin.Wax);
+  }
+  for (let i=0;i<count;i++) {
+    const x=(i-4.5)*.191+(i<5?-.071:.071), y=.157+c.rand()*.072;
+    const p:P=[x-.04,-y+.022,.005], q:P=[x+.057,.295,.005];
+    const a:P=[x-.07,.028,.005], b:P=[x+.064,.044,.005];
+    const groove:P=[x+.009,.027,.014];
+    c.face(p,b,q,a,0x2d1913,Skin.Grain);
+    c.face([x-.031,-y+.029,.009],groove,[x+.047,.282,.009],[x-.046,.034,.009],0xf5c680,Skin.Grain,1.61);
+    c.face([x-.031,-y+.029,.009],[x+.047,.033,.009],[x+.047,.282,.009],groove,0xffe4b6,Skin.Wax,1.34);
+    c.face([x+.014,.258,.011],[x+.098,.258,.011],[x+.073,.295,.011],null,0xffdfa1,Skin.Grain,1.36);
+  }
+  return c.geometry();
+}
+
 export function track(trace:TraceView) {
   const c = new Carving();
+  if (trace.taken) {
+    // Water wiped into arcs and crossing tool scrapes: no heading, footprint or material survives.
+    for(let j=0;j<4;j++) {
+      const r=.186+.062*j, start=j*2.23;
+      for(let i=0;i<15;i++) {
+        const t=start+i*.251, u=t+.264, w=.012+.073*sin(i*.21);
+        const at=(a:number,d:number):P=>[sin(a)*d,.011+.002*j,cos(a)*d*.84];
+        c.face(at(t,r),at(u,r),at(u,r+w),at(t,r+w),j%2?0x273539:0x374040,Skin.Wax);
+        if(i%5<2) c.face(at(t,r+w),at(u,r+w),at(u,r+w+.014),at(t,r+w+.011),0x94bab9,Skin.Wax,1.27);
+      }
+    }
+    for(const d of [-1,1]) for(let j=0;j<3;j++) {
+      const z=(j-1)*.074, w=.238+c.rand()*.084;
+      const h=.024+j*.002+d*.001;
+      c.face([-w,h,z-d*w],[0,h,z+.031],[w,h,z+d*w],[0,h,z-.031],0xc1a986,Skin.Grain,1.07);
+    }
+    return c.geometry();
+  }
   const a=sin(trace.heading), b=cos(trace.heading);
   const supported=(x:number,z:number)=>canStand(trace.x+b*x+a*z,trace.z-a*x+b*z);
   // Close to an edge, lay the trail up to the scene rather than out over open water.

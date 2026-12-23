@@ -3,6 +3,7 @@ import {
   MeshLambertMaterial, Sprite, SpriteMaterial,
 } from 'three';
 import { Carving } from './carving.ts';
+import type { SnuffMotion } from './snuff.ts';
 
 const brass = 0xbb8948;
 const bronze = 0x664328;
@@ -113,7 +114,7 @@ export function hands(halo: CanvasTexture) {
   material.onBeforeCompile = shader => {
     shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
       vec3 limit = diffuseColor.rgb * vec3(1.8,1.4,1.1) + totalEmissiveRadiance;
-      outgoingLight = limit * outgoingLight / (limit + outgoingLight);
+      outgoingLight = limit * outgoingLight / (limit + outgoingLight) + diffuseColor.rgb * .026;
       #include <opaque_fragment>`);
   };
   const rig = new Group();
@@ -136,16 +137,48 @@ export function hands(halo: CanvasTexture) {
   }
   rig.add(forearm.mesh(material));
   const left = new Carving();
-  left.rod(0x825536, [-0.049, -0.19, 0.15], [0, -0.018, 0], 0.099, 0.075);
+  left.rod(0x634535, [-0.22, -0.35, 0.305], [0, -0.018, 0], 0.116, 0.067, 10);
+  left.rod(0x987047, [-0.061, -0.11, 0.085], [-0.013, -0.038, 0.018], 0.093, 0.08, 10);
+  left.rod(bronze, [-0.06, -0.109, 0.084], [-0.054, -0.1, 0.075], 0.095, 0.092, 10);
+  left.rod(bronze, [-0.023, -0.053, 0.032], [-0.017, -0.044, 0.023], 0.086, 0.084, 10);
+  left.knob(brass, -0.005, -0.05, 0.117, 0.014, 0.014, 0.014);
   left.knob(0x623e2c, 0.01, 0.011, -0.035, 0.082, 0.058, 0.087);
+  const knuckles = new Carving();
+  const tips = new Carving();
   for (let i = 0; i < 4; i++) {
     const x = (i - 1.5) * 0.031;
-    const tip = -0.138 + Math.abs(i - 2) * 0.013;
-    const rise = 0.041 + i * 0.007;
-    left.rod(0x794b32, [x, 0.02, -0.062], [x * 1.18, rise, tip], 0.019, 0.017);
-    left.rod(0x8a5236, [x * 1.18, rise, tip], [x * 1.29, rise - 0.026, tip - 0.044], 0.017, 0.013);
+    const tip = -0.076 + Math.abs(i - 2) * 0.008;
+    const rise = 0.021 + i * 0.007;
+    knuckles.rod(0x794b32, [x, 0, 0], [x * 1.18, rise, tip], 0.019, 0.017);
+    tips.rod(0x8a5236, [x * 1.18, rise - 0.031, tip + 0.07], [x * 1.29, rise - 0.057, tip + 0.026], 0.017, 0.013);
   }
-  left.rod(0x946044, [0.06, 0.009, -0.021], [0.116, 0.04, -0.071], 0.031, 0.023);
   const free = left.mesh(material);
-  return { rig, free, light };
+  const fingers = knuckles.mesh(material);
+  const ends = tips.mesh(material);
+  const thumbShape = new Carving();
+  thumbShape.rod(0x946044, [0, 0, 0], [0.056, 0.031, -0.05], 0.031, 0.023);
+  const thumb = thumbShape.mesh(material);
+  fingers.position.set(0, 0.02, -0.062);
+  ends.position.set(0, 0.031, -0.07);
+  thumb.position.set(0.06, 0.009, -0.021);
+  free.add(fingers, thumb);
+  fingers.add(ends);
+  const spark = flame(halo, false).root;
+  function closeOverFlame({ reach, grasp, flame }: SnuffMotion, scale: number) {
+    fingers.rotation.x = -grasp * 1.56;
+    ends.rotation.x = -grasp * 1.32;
+    thumb.rotation.y = grasp * 1.58;
+    if (reach > 0) {
+      free.position.x += (-0.091 * scale - free.position.x) * reach;
+      free.position.y += ((-0.15 + grasp * 0.046) * scale - free.position.y) * reach;
+      free.position.z -= 0.026 * reach;
+      free.rotation.x += reach * 1.14;
+      free.rotation.z += reach * 0.57;
+    }
+    if (flame > 0) {
+      spark.position.set(-0.059 * scale, -0.079 * scale, -0.243);
+      spark.scale.setScalar(scale * flame);
+    }
+  }
+  return { rig, free, light, spark, closeOverFlame };
 }

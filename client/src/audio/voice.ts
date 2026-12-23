@@ -1,5 +1,5 @@
 import { EYE_HEIGHT, VOICE_RANGE } from '../../../shared/constants.ts';
-import { WALLS } from '../../../shared/layout.ts';
+import { wallBetween } from '../../../shared/layout.ts';
 import type { PlayerView, View } from '../../../shared/protocol.ts';
 import type { Game } from '../contracts.ts';
 
@@ -14,21 +14,6 @@ export function route(view: View, other: PlayerView): 'clear' | 'near' | null {
   if (!living || phase === 'moot') return 'clear';
   const p = other.pos;
   return p && (p.x - self.x) ** 2 + (p.z - self.z) ** 2 <= VOICE_RANGE ** 2 ? 'near' : null;
-}
-
-// Intersect the segment's parameter interval with both slabs of each wall.
-export function obstructed(x: number, z: number, toX: number, toZ: number): boolean {
-  const dx = toX - x, dz = toZ - z;
-  for (const r of WALLS) {
-    if (!dx && (x < r.x0 || x > r.x1)) continue;
-    if (!dz && (z < r.z0 || z > r.z1)) continue;
-    const xIn = dx ? ((dx > 0 ? r.x0 : r.x1) - x) / dx : 0;
-    const xOut = dx ? ((dx > 0 ? r.x1 : r.x0) - x) / dx : 1;
-    const zIn = dz ? ((dz > 0 ? r.z0 : r.z1) - z) / dz : 0;
-    const zOut = dz ? ((dz > 0 ? r.z1 : r.z0) - z) / dz : 1;
-    if (Math.max(xIn, zIn, 0) <= Math.min(xOut, zOut, 1)) return true;
-  }
-  return false;
 }
 
 const iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
@@ -83,7 +68,7 @@ function playTrack(output: AudioNode, track: MediaStreamTrack): Playback {
         }
         const d = Math.hypot(x - ox, z - oz);
         level = Math.min(1, (VOICE_RANGE - d) / (VOICE_RANGE - 3));
-        if (obstructed(ox, oz, x, z)) {
+        if (wallBetween(view.self, p)) {
           cutoff = 2100;
           level *= 0.76;
         }

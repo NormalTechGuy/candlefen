@@ -63,6 +63,7 @@ class Room implements BotTable {
   bots: (Bot | null)[] = [];
   emptySince = Infinity;
   private serial = 0;
+  private handoverAt = Infinity;
   private clock: number;
 
   constructor(code: string, now: number) {
@@ -110,6 +111,7 @@ class Room implements BotTable {
     peer.room = this;
     this.emptySince = Infinity;
     if (!this.host) this.host = member.id;
+    if (this.host === member.id) this.handoverAt = Infinity;
     peer.send({ t: 'welcome', id: member.id, room: this.code, token: member.token });
     this.snapshot();
   }
@@ -120,15 +122,17 @@ class Room implements BotTable {
     member.bot = true;
     member.expires = now + REJOIN_GRACE_SECONDS;
     if (this.round) this.bots[this.roster.indexOf(member)] = new Bot(entropy());
-    if (this.host === member.id) {
-      let oldest: Member | null = null;
-      for (const m of this.roster) if (m.connected && (!oldest || m.joined < oldest.joined)) oldest = m;
-      this.host = oldest?.id ?? '';
-      if (!oldest) this.emptySince = now;
-    }
+    if (this.host === member.id) this.handoverAt = now + 15;
+    if (!this.roster.some(m => m.connected)) this.emptySince = now;
   }
 
   private expire(now: number): void {
+    if (now >= this.handoverAt) {
+      let oldest: Member | null = null;
+      for (const m of this.roster) if (m.connected && (!oldest || m.joined < oldest.joined)) oldest = m;
+      this.host = oldest?.id ?? '';
+      this.handoverAt = Infinity;
+    }
     for (let i = this.roster.length - 1; i >= 0; i--) {
       const m = this.roster[i]!;
       if (m.expires > now) continue;
@@ -181,10 +185,13 @@ class Room implements BotTable {
 
   private chat = (i: number, text: string): void => {
     for (let j = 0; j < this.roster.length; j++) {
-      const peer = this.roster[j]!.peer;
-      if (!peer) continue;
+      const receiver = this.roster[j]!;
       const heard = channel(this.round, i, j);
-      if (heard) peer.send({ t: 'chat', from: this.roster[i]!.id, channel: heard, text });
+      if (!heard) continue;
+      if (receiver.peer) receiver.peer.send({ t: 'chat', from: this.roster[i]!.id, channel: heard, text });
+      else if (this.round && i !== j && heard !== 'wisp') {
+        this.bots[j]?.hear(text, receiver.name, this.round.phase, this.round.remaining);
+      }
     }
   };
 

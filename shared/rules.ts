@@ -1,8 +1,9 @@
 import {
-  ERRAND_SECONDS, INTERACT_REACH, LAMP_RADIUS, LANTERN_OIL_SECONDS, PHASE_SECONDS,
-  RESIDUE_CARRIED, SNUFF_REACH, hollowCount, waxGoal,
+  ERRAND_SECONDS, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, INTERACT_REACH, LAMP_BURNOUT_SECONDS,
+  LAMP_RADIUS, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS, MOOT_SETTLE_SECONDS, NIGHT_LAMPS,
+  PHASE_SECONDS, RESIDUE_CARRIED, SNUFF_REACH, hollowCount, waxGoal,
 } from './constants.ts';
-import { LAMPS, PLACES, placeAt, seatPosition, stepMove } from './layout.ts';
+import { LAMPS, PLACES, placeAt, seatPosition, stepMove, wallBetween } from './layout.ts';
 import type {
   Ballot, ClientMsg, Evidence, GameEvent, MoveInput, PlaceId, PlayerId, Residue, SelfView, Side,
   Status, TraceView, View,
@@ -30,7 +31,7 @@ export interface Player extends Point {
 
 interface Departure extends Point {
   culprit: Player;
-  trace: TraceView;
+  trace: Extract<TraceView, { taken: false }>;
   at: number;
 }
 
@@ -40,6 +41,8 @@ export interface Round {
   day: number;
   time: number;
   remaining: number;
+  closing: View['closing'];
+  burnouts: string[];
   seed: number;
   wax: number;
   pendingWax: number;
@@ -79,7 +82,7 @@ export function distanceSq(a: Point, b: Point): number {
 
 export function createRound(ids: PlayerId[], seed: number): Round {
   const r: Round = {
-    players: [], phase: 'day', day: 0, time: 0, remaining: 0, seed,
+    players: [], phase: 'day', day: 0, time: 0, remaining: 0, closing: null, burnouts: [], seed,
     wax: 0, pendingWax: 0, goal: waxGoal(ids.length), litLamps: allLamps,
     victim: null, departure: null, traces: [], shown: [], ballots: {}, outcome: null, events: [],
   };
@@ -96,6 +99,7 @@ export function createRound(ids: PlayerId[], seed: number): Round {
 
 function phase(r: Round, next: Round['phase']): void {
   r.phase = next;
+  r.closing = null;
   r.remaining = next === 'over' ? 0 : PHASE_SECONDS[next];
   r.events.push({ event: { kind: 'phase', phase: next, day: r.day } });
 }
@@ -180,12 +184,16 @@ function transition(r: Round): void {
       phase(r, 'night');
       r.litLamps = allLamps.slice();
       shuffle(r, r.litLamps);
-      r.litLamps.length = 5;
+      r.litLamps.length = NIGHT_LAMPS;
+      // Do not publish the burnout order in the order of the lamp list.
+      r.burnouts = r.litLamps.slice(0, LAMP_BURNOUT_SECONDS.length);
+      r.litLamps.sort();
       for (const p of r.players) p.flickerUsed = false;
       break;
     case 'night':
       for (const p of r.players) p.lantern = false;
       r.wax += r.pendingWax;
+      r.traces = r.traces.filter(trace => !trace.taken);
       r.events.push({ event: { kind: 'dawn', waxAdded: r.pendingWax,
         lost: r.victim ? [{ id: r.victim, near: nearestPlace(r.traces.at(-1)!) }] : [] } });
       r.pendingWax = 0;
@@ -214,16 +222,49 @@ function recordDeparture(r: Round, d: Departure): void {
   r.departure = null;
 }
 
+const bellWindow = PHASE_SECONDS.day - GATHER_AFTER_SECONDS;
+
+function checkGathering(r: Round): void {
+  if (r.remaining > bellWindow + rounding) return;
+  let majority = 0;
+  for (const p of r.players) {
+    if (p.status === 'living') majority += placeAt(p.x, p.z) === 'moothouse' ? 1 : -1;
+  }
+  if (majority <= 0) r.closing = null;
+  else if (!r.closing && r.remaining > GATHER_BELL_SECONDS) {
+    r.closing = { why: 'gathered', seconds: GATHER_BELL_SECONDS };
+  }
+}
+
+function dimLamps(r: Round, previous: number): void {
+  const after = PHASE_SECONDS.night - r.remaining + rounding;
+  const before = PHASE_SECONDS.night - previous + rounding;
+  for (let i = 0; i < LAMP_BURNOUT_SECONDS.length; i++) {
+    const time = LAMP_BURNOUT_SECONDS[i]!;
+    const lamp = r.burnouts[i]!;
+    if (before < time - LAMP_WARNING_SECONDS && after >= time - LAMP_WARNING_SECONDS) {
+      r.events.push({ event: { kind: 'flicker', lamp } });
+    }
+    if (before < time && after >= time) r.litLamps.splice(r.litLamps.indexOf(lamp), 1);
+  }
+}
+
 /** Consume game seconds, including any overshoot across phase boundaries. */
 export function advance(r: Round, seconds: number): void {
   while (seconds > 0 && r.phase !== 'over') {
-    const dt = Math.min(r.remaining, seconds);
+    const previous = r.remaining;
+    if (r.phase === 'day') checkGathering(r);
+    let dt = Math.min(previous, seconds, r.closing?.seconds ?? Infinity);
+    if (r.phase === 'day' && previous > bellWindow + rounding) dt = Math.min(dt, previous - bellWindow);
     seconds -= dt;
     r.time += dt;
     r.remaining -= dt;
+    if (r.closing) r.closing.seconds -= dt;
     if (r.phase === 'day') {
+      if (previous > bellWindow + rounding) checkGathering(r);
       for (const p of r.players) advanceWork(r, p, dt);
     } else if (r.phase === 'night') {
+      dimLamps(r, previous);
       for (const p of r.players) {
         if (!p.lantern) continue;
         p.oil -= dt;
@@ -236,7 +277,7 @@ export function advance(r: Round, seconds: number): void {
         recordDeparture(r, r.departure);
       }
     }
-    if (r.remaining < rounding) transition(r);
+    if (r.remaining < rounding || (r.closing && r.closing.seconds < rounding)) transition(r);
   }
 }
 
@@ -263,11 +304,15 @@ function move(r: Round, p: Player, input: MoveInput): void {
   const wisp = p.status !== 'living';
   const next = stepMove(p, input, wisp);
   if (next.x === p.x && next.z === p.z) return;
+  const bell = !wisp && r.phase === 'day' && r.remaining <= bellWindow + rounding;
+  const wasInside = bell && placeAt(p.x, p.z) === 'moothouse';
   p.x = next.x;
   p.z = next.z;
   p.movingUntil = r.time + 0.16;
   if (wisp) return;
   const place = placeAt(p.x, p.z);
+  // A single input packet can include leaving and immediately stepping back inside.
+  if (bell && wasInside !== (place === 'moothouse')) checkGathering(r);
   if (place) gather(p, place);
   if (p.working && !atStation(p)) p.working = false;
 }
@@ -282,7 +327,8 @@ export function protectedByLamp(lit: readonly string[], point: Point): boolean {
 export function canSnuff(r: Round, p: Player, target: Player): boolean {
   return r.phase === 'night' && !r.victim && p.status === 'living' && p.side === 'hollow'
     && target.status === 'living' && target.side === 'fen' && !target.lantern
-    && distanceSq(p, target) <= SNUFF_REACH ** 2 && !protectedByLamp(r.litLamps, target);
+    && distanceSq(p, target) <= SNUFF_REACH ** 2 && !protectedByLamp(r.litLamps, target)
+    && !wallBetween(p, target);
 }
 
 /** Applies a validated input to the given round. Illegal actions have no effect. */
@@ -313,10 +359,11 @@ export function act(r: Round, p: Player, msg: Action): void {
       const residue = p.residue[Math.floor(random(r) * p.residue.length)] ?? 'river-silt';
       becomeWisp(victim, 'snuffed');
       r.victim = victim.id;
+      r.events.push({ to: p.id, event: { kind: 'you-snuffed' } });
       r.events.push({ to: victim.id, event: { kind: 'snuffed-you' } });
       r.departure = {
         culprit: p, at: r.time + 1, x: p.x, z: p.z,
-        trace: { id: `t${r.day}`, x: victim.x, z: victim.z, residue, heading: 0 },
+        trace: { id: `t${r.day}`, taken: false, x: victim.x, z: victim.z, residue, heading: 0 },
       };
       break;
     }
@@ -324,8 +371,8 @@ export function act(r: Round, p: Player, msg: Action): void {
       if (r.phase !== 'day') return;
       const i = r.traces.findIndex(t => t.id === msg.id);
       const trace = r.traces[i];
-      if (!trace || distanceSq(trace, p) > INTERACT_REACH ** 2) return;
-      r.traces.splice(i, 1);
+      if (!trace || trace.taken || distanceSq(trace, p) > INTERACT_REACH ** 2) return;
+      r.traces[i] = { id: trace.id, x: trace.x, z: trace.z, taken: true };
       p.crouchingUntil = r.time + 1;
       p.evidence.push({ id: trace.id, residue: trace.residue, heading: trace.heading,
         foundAt: placeAt(trace.x, trace.z) ?? 'boardwalk', day: r.day });
@@ -338,8 +385,13 @@ export function act(r: Round, p: Player, msg: Action): void {
       break;
     }
     case 'vote':
-      if (r.phase === 'moot' && (msg.ballot === 'empty-chair' || r.players.some(other =>
-        other !== p && other.status === 'living' && other.id === msg.ballot))) r.ballots[p.id] = msg.ballot;
+      if (r.phase !== 'moot' || r.ballots[p.id] === msg.ballot) return;
+      if (msg.ballot !== 'empty-chair' && !r.players.some(other =>
+        other !== p && other.status === 'living' && other.id === msg.ballot)) return;
+      r.ballots[p.id] = msg.ballot;
+      r.closing = r.remaining > MOOT_SETTLE_SECONDS && r.players.every(other =>
+        other.status !== 'living' || r.ballots[other.id])
+        ? { why: 'settled', seconds: MOOT_SETTLE_SECONDS } : null;
       break;
   }
 }

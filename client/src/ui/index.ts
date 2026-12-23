@@ -21,6 +21,7 @@ const errors = {
   'not-allowed': 'You can’t do that right now.',
 };
 const lessonStorage = 'candlefen.taught';
+const safetyStorage = 'candlefen.lamplight';
 
 export const createUi: CreateUi = (game, root) => {
   const ui = el('div', 'candlefen-ui');
@@ -60,7 +61,10 @@ export const createUi: CreateUi = (game, root) => {
   let guideId: Lesson | null = null;
   const seen = new Set<Lesson>();
   let teaching = true;
-  try { teaching = !localStorage.getItem(lessonStorage); } catch { /* Private play without storage. */ }
+  try {
+    teaching = !localStorage.getItem(lessonStorage);
+    if (localStorage.getItem(safetyStorage)) seen.add('night');
+  } catch { /* Private play without storage. */ }
   const history: string[] = [];
   let toastTimer = 0, guideTimer = 0, roleTimer = 0, noteTimer = 0, captionTimer = 0, frame = 0;
   stage.append(home.page);
@@ -73,8 +77,8 @@ export const createUi: CreateUi = (game, root) => {
     toastTimer = window.setTimeout(() => { alert.textContent = ''; }, 5200);
   }
 
-  function caption(line: string) {
-    if (!game.settings.captions) return;
+  function caption(line: string, confirmation = false) {
+    if (!game.settings.captions && !confirmation) return;
     display.caption.textContent = line;
     clearTimeout(captionTimer);
     captionTimer = window.setTimeout(() => { display.caption.textContent = ''; }, 3300);
@@ -96,7 +100,7 @@ export const createUi: CreateUi = (game, root) => {
         }).join(' ');
         const line = missing || 'Every light returned.';
         const heading = `Dawn · ${message.waxAdded} wax added`;
-        display.search(missing);
+        display.search(message.lost[0]?.near ?? null);
         announce(heading, line);
         history.push(`${heading}. ${line}`);
         caption('Dawn bell');
@@ -113,14 +117,20 @@ export const createUi: CreateUi = (game, root) => {
         announce('Your light went out', 'You are a wisp. Only other wisps can hear you.', 5800);
         caption('Your wick hisses out.');
         break;
-      case 'flicker': caption('A lamp sputters.'); break;
+      case 'you-snuffed':
+        caption('Their light is yours.', true);
+        break;
+      case 'flicker':
+        display.flicker(message.lamp);
+        caption('A lamp sputters.');
+        break;
       case 'errand-done':
         announce('Errand complete', `${places.get(message.place)!.name} · Wax is counted at dawn.`, 3000);
         break;
       case 'phase':
         if (message.phase === 'night') {
           caption('Night falls. Lanterns begin to burn oil.');
-          if (!notice.childElementCount) announce(`Night ${message.day}`, 'Keep to the light.');
+          if (!notice.childElementCount) announce(`Night ${message.day}`, 'The Hush moves beneath the boards.');
         } else if (message.phase === 'moot') caption('The moot bell calls.');
         break;
     }
@@ -137,9 +147,16 @@ export const createUi: CreateUi = (game, root) => {
   }
 
   function teach() {
-    if (!teaching || !view || !active() || dialog || lost || showRole || held) return;
-    const next = lessonFor(seen, view.phase, view.self.status !== 'living', game.focus, vote, view.self.evidence.length > 0);
+    if (!view || !active() || dialog || lost || showRole || held) return;
+    const wisp = view.self.status !== 'living';
+    if (view.phase === 'night' && !wisp) {
+      if (view.self.side !== 'fen') return;
+    } else if (!teaching) return;
+    const next = lessonFor(seen, view.phase, wisp, game.focus, vote, view.self.evidence.length > 0);
     if (!next) return;
+    if (next === 'night') {
+      try { localStorage.setItem(safetyStorage, '1'); } catch { /* The session still tracks seen lessons. */ }
+    }
     if (guideId && (next === 'walk' || guideId === 'show' && next === 'vote' && view.self.evidence.length > 0)) return;
     dismiss();
     seen.add(next);
@@ -261,6 +278,10 @@ export const createUi: CreateUi = (game, root) => {
       veil.replaceChildren();
       if (active()) open('enter');
     }
+    if (previous && previous.host !== next.host) {
+      const name = next.players.find(p => p.id === next.host)?.name;
+      toast(next.host === next.self.id ? 'You are now the host.' : `${name ?? 'Another player'} is now the host.`);
+    }
     const transition = previous?.phase !== next.phase;
     if (transition) {
       dismiss();
@@ -275,7 +296,7 @@ export const createUi: CreateUi = (game, root) => {
         veil.replaceChildren();
         notice.replaceChildren();
         display.caption.textContent = '';
-        display.search('');
+        display.search(null);
         role.replaceChildren();
       }
       if (next.phase === 'lobby') {
@@ -286,6 +307,7 @@ export const createUi: CreateUi = (game, root) => {
         try { localStorage.setItem(lessonStorage, '1'); } catch { /* Session memory still suppresses lessons. */ }
         book = ending(game, next, history);
       } else if (!previous || previous.phase === 'lobby') {
+        conversation.startRound();
         open('enter');
         if (next.self.side && next.self.status === 'living') {
           role.replaceChildren(roleCard(next, game.settings.keys.role));

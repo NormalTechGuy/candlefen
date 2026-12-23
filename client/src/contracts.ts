@@ -22,6 +22,8 @@ export type Action = 'forward' | 'back' | 'left' | 'right' | 'run' | 'interact' 
 export type Focus =
   | { kind: 'errand' }
   | { kind: 'trace'; id: string }
+  /** A spot someone else has already searched. Nothing to press; the interface explains it. */
+  | { kind: 'searched'; id: string }
   | { kind: 'snuff'; target: string }
   | { kind: 'lamp'; id: string }
   | null;

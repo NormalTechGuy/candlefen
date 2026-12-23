@@ -42,16 +42,21 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
 | Night | 75 s | Lanterns burn oil; the Hollow may snuff one person each night |
 
 1. **Errands.** Each player gets one errand per day at a named place. Finishing it adds wax to the Great Candle.
+   Each workplace carries a notch for everyone who worked there that day, so a claimed alibi can be checked.
+   After 45 s, the bell rings early once most of the living have gathered in the moothouse.
 2. **Residue.** Visiting a place leaves its residue on you: beeswax, eel scale, reed pollen, peat ash or
    river silt. You carry the two most recent.
 3. **Traces.** A snuffing leaves a trace at the spot: one residue the culprit carried, plus wet footprints
    showing the direction they left in. A trace narrows suspicion; it never proves guilt alone.
+   A trace that has been taken leaves a disturbed spot until the next dawn, without saying who took it.
 4. **Evidence.** Fenfolk and Hollow can both pick up a trace. Whoever holds it chooses to show it or hide it.
 5. **Moot.** Each living player sets their candle before one suspect, or before the empty chair.
    A strict majority sends that person into the fen and reveals their side. Otherwise nobody goes.
+   The moot closes early once every living ballot is set and has not changed for 10 s.
 6. **Lanterns.** Light protects: a Hollow cannot snuff someone standing in a lit lamp's radius. Oil is limited
    and refills only by day, so staying lit all night is not possible. At night the living can read a name only
-   on someone standing in light; anyone else is a shape in the dark.
+   on someone standing in light; anyone else is a shape in the dark. Five lamps are lit at dusk and three burn
+   out during the night, each guttering first, so nobody can wait out the night in one place.
 7. **Wisps.** The snuffed and the banished become wisps. They fly, see everything, talk only to other wisps,
    and may make one lamp flicker each night. Nobody sits out.
 

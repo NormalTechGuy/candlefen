@@ -1,5 +1,7 @@
 import { PLACES } from '../../../shared/layout.ts';
-import type { Ballot, Evidence, PlaceId, PlayerView, Side, View } from '../../../shared/protocol.ts';
+import type { Ballot, Evidence, PlaceId, PlayerView, SelfView, Side, View } from '../../../shared/protocol.ts';
+import { protectedByLamp } from '../../../shared/rules.ts';
+import type { Point } from '../../../shared/rules.ts';
 import type { Action, Focus, Settings } from '../contracts.ts';
 
 export const sideName: Record<Side, string> = { hollow: 'Hollow', fen: 'Fenfolk' };
@@ -20,6 +22,38 @@ export function destination(place: PlaceId, x: number, z: number) {
   const dx = at.x - x, dz = at.z - z;
   const distance = Math.round(Math.hypot(dx, dz));
   return distance < 2 ? 'Within reach' : `${distance} m ${bearing(Math.atan2(-dx, -dz))}`;
+}
+
+export type SearchState = 'looking' | 'searched' | 'kept';
+
+export function dawnHint(place: PlaceId | null, state: SearchState, point: Point) {
+  if (!place) return '';
+  const { name, floor } = places.get(place)!;
+  if (state === 'searched') return `Searched · ${name}`;
+  if (state === 'kept') return `Trace kept · ${name}`;
+  // Always aim at the centre of the named building, never the trace or its nearest edge.
+  const dx = (floor.x0 + floor.x1) / 2 - point.x;
+  const dz = (floor.z0 + floor.z1) / 2 - point.z;
+  const distance = Math.round(Math.hypot(dx, dz));
+  const direction = distance ? ` · ${distance} m ${bearing(Math.atan2(-dx, -dz))}` : '';
+  return `Search near the ${name}${direction}`;
+}
+
+export function safety(lit: readonly string[], self: Pick<SelfView, 'x' | 'z' | 'oil'>, lantern: boolean) {
+  if (protectedByLamp(lit, self)) return { shape: 'ring', label: 'Safe in lamplight' } as const;
+  if (lantern && self.oil > 0) return { shape: 'lantern', label: `Safe by your lantern · ${Math.ceil(self.oil)} s` } as const;
+  return { shape: 'exposed', label: 'Exposed' } as const;
+}
+
+export function huntText(hunt: SelfView['hunt'], spent: boolean) {
+  if (spent) return 'The Hush is fed tonight. Be seen somewhere else.';
+  switch (hunt?.state) {
+    case 'far': return 'Someone is near. Get closer.';
+    case 'lamp': return 'They stand in lamplight.';
+    case 'lantern': return 'Their lantern protects them. Wait for it to fail.';
+    case 'ready': return 'Snuff';
+    default: return 'Listen for someone alone in the dark.';
+  }
 }
 
 export function evidenceText(e: Evidence) {
@@ -76,7 +110,7 @@ export function lessonText(lesson: Lesson, keys: Settings['keys']) {
     case 'moot': return `Look around, then press ${keyName(keys.interact)} to weigh the evidence.`;
     case 'show': return 'Only you can see your traces. Show one to let everyone read it.';
     case 'vote': return 'Set your candle by a name. You can move it until the bell.';
-    case 'night': return `Light protects you. Use ${keyName(keys.lantern)} between lamps; oil won’t last all night.`;
+    case 'night': return `Only ringed lamps and your lantern (${keyName(keys.lantern)}) protect you. Candles and other lanterns don’t.`;
     case 'wisp': return `Fly through walls. Use ${keyName(keys.interact)} at a lamp to make it flicker once a night.`;
   }
 }

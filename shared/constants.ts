@@ -23,6 +23,20 @@ export const LANTERN_OIL_SECONDS = 40;
 export const SIGHT_RANGE = 30;
 export const VOICE_RANGE = 16;
 
+/** Lamps lit at dusk. One of them burns out at each of these seconds into the night. */
+export const NIGHT_LAMPS = 5;
+export const LAMP_BURNOUT_SECONDS = [20, 35, 50] as const;
+/** A lamp gutters for this long before it burns out. */
+export const LAMP_WARNING_SECONDS = 4;
+/** A Hollow senses the nearest living Fenfolk inside this range at night. */
+export const HUNT_SENSE_RANGE = 6;
+
+/** The moot closes once every living ballot is set and unchanged for this long. */
+export const MOOT_SETTLE_SECONDS = 10;
+/** After this much of the day, most of the living gathering in the moothouse rings the bell. */
+export const GATHER_AFTER_SECONDS = 45;
+export const GATHER_BELL_SECONDS = 10;
+
 export const ERRAND_SECONDS = 8;
 export const RESIDUE_CARRIED = 2;
 export const REJOIN_GRACE_SECONDS = 120;

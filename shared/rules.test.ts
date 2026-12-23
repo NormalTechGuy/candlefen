@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import {
-  ERRAND_SECONDS, INTERACT_REACH, LAMP_RADIUS, LANTERN_OIL_SECONDS, PHASE_SECONDS, SNUFF_REACH,
+  ERRAND_SECONDS, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, INTERACT_REACH, LAMP_BURNOUT_SECONDS,
+  LAMP_RADIUS, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS, MOOT_SETTLE_SECONDS, NIGHT_LAMPS, PHASE_SECONDS, SNUFF_REACH,
 } from './constants.ts';
 import { LAMPS, PLACES, seatPosition } from './layout.ts';
 import type { MoveInput, PlaceId } from './protocol.ts';
@@ -13,13 +14,13 @@ function village(seats = 5, seed = 518): Round {
 
 function night(seats = 5, seed = 518) {
   const r = village(seats, seed);
-  advance(r, PHASE_SECONDS.day + PHASE_SECONDS.moot);
+  advance(r, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
   const hollow = r.players.filter(p => p.side === 'hollow');
   const fen = r.players.filter(p => p.side === 'fen');
   const attacker = hollow[0]!;
   const victim = fen[0]!;
-  Object.assign(attacker, { x: 0, z: 0 });
-  Object.assign(victim, { x: 0, z: 0 });
+  Object.assign(attacker, { x: 0, z: 2 });
+  Object.assign(victim, { x: 0, z: 2 });
   return { r, attacker, victim, hollow, fen };
 }
 
@@ -113,7 +114,7 @@ test('moot fixes the seats, night begins seated and the next day does not telepo
 
 test('a seeded five lamps guard their exact radius, but an unlit lamp does not', () => {
   const { r, attacker, victim } = night();
-  expect(new Set(r.litLamps).size).toBe(5);
+  expect(new Set(r.litLamps).size).toBe(NIGHT_LAMPS);
   expect(r.litLamps).toEqual(night().r.litLamps);
   expect(r.litLamps).not.toEqual(night(5, 91).r.litLamps);
   for (const lamp of LAMPS) expect(protectedByLamp(r.litLamps, lamp)).toBe(r.litLamps.includes(lamp.id));
@@ -125,6 +126,99 @@ test('a seeded five lamps guard their exact radius, but an unlit lamp does not',
   advance(r, r.remaining);
   expect(r.litLamps).toEqual(LAMPS.map(l => l.id));
   expect(canSnuff(r, attacker, victim)).toBe(false);
+});
+
+test('seeded burnouts warn, then remove protection through dawn, even across a long frame', () => {
+  const { r, attacker, victim } = night();
+  const replay = night().r;
+  let elapsed = 0;
+  for (const time of LAMP_BURNOUT_SECONDS) {
+    const start = r.events.length;
+    advance(r, time - elapsed - LAMP_WARNING_SECONDS - 0.1);
+    expect(r.events).toHaveLength(start);
+    advance(r, 0.1);
+    const event = r.events.at(-1)!.event;
+    if (event.kind !== 'flicker') throw new Error('Missing warning');
+    const lamp = LAMPS.find(l => l.id === event.lamp)!;
+    for (const p of [attacker, victim]) Object.assign(p, { x: lamp.x - 1, z: lamp.z });
+    expect(canSnuff(r, attacker, victim)).toBe(false);
+    advance(r, LAMP_WARNING_SECONDS);
+    expect(canSnuff(r, attacker, victim)).toBe(true);
+    expect(r.litLamps).not.toContain(lamp.id);
+    elapsed = time;
+  }
+  advance(replay, elapsed);
+  expect(replay.events).toEqual(r.events);
+  expect(replay.litLamps).toEqual(r.litLamps);
+  expect(r.litLamps).toHaveLength(NIGHT_LAMPS - LAMP_BURNOUT_SECONDS.length);
+});
+
+test('the bell needs an uninterrupted living majority after the gathering threshold', () => {
+  const r = village(7);
+  r.players[0]!.status = 'snuffed';
+  const outside = r.players.slice(4);
+  for (const p of outside) p.z = 9;
+  advance(r, GATHER_AFTER_SECONDS);
+  expect(r.closing).toBeNull();
+  outside[0]!.z = 3;
+  advance(r, 3);
+  expect(r.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS - 3 });
+  outside[0]!.z = 9;
+  advance(r, 1);
+  expect(r.closing).toBeNull();
+  outside[0]!.z = 3;
+  advance(r, GATHER_BELL_SECONDS - 1);
+  expect(r.phase).toBe('day');
+  expect(r.remaining).toBeGreaterThan(1);
+  advance(r, 1);
+  expect(r).toMatchObject({ phase: 'moot', closing: null, remaining: PHASE_SECONDS.moot });
+});
+
+test('leaving and returning within one input packet still breaks an uninterrupted gathering', () => {
+  const r = village();
+  for (const outside of r.players.slice(3)) outside.z = 10;
+  const walker = r.players[0]!;
+  Object.assign(walker, { x: 0, z: 6.99 });
+  advance(r, GATHER_AFTER_SECONDS + 4);
+  act(r, walker, { t: 'move', inputs: [
+    { seq: 1, forward: -1, right: 0, run: false, yaw: 0 },
+    { seq: 2, forward: 1, right: 0, run: false, yaw: 0 },
+  ] });
+  expect(r.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS });
+});
+
+test('a changed ballot restarts settling; a duplicate does not, and wisps do not delay it', () => {
+  const r = village();
+  r.players[0]!.status = 'banished';
+  advance(r, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS);
+  for (const p of r.players.slice(1)) act(r, p, { t: 'vote', ballot: 'empty-chair' });
+  advance(r, MOOT_SETTLE_SECONDS - 2);
+  expect(r.closing).toEqual({ why: 'settled', seconds: 2 });
+  const changed = { t: 'vote', ballot: r.players[2]!.id } as const;
+  act(r, r.players[1]!, changed);
+  advance(r, 3);
+  expect(r.closing?.seconds).toBe(MOOT_SETTLE_SECONDS - 3);
+  act(r, r.players[1]!, changed);
+  advance(r, MOOT_SETTLE_SECONDS - 3);
+  expect(r.phase).toBe('night');
+  expect(r.remaining).toBe(PHASE_SECONDS.night);
+});
+
+test('late gatherings and a changed ballot cannot extend either phase', () => {
+  const r = village();
+  for (const p of r.players) p.z = 9;
+  advance(r, r.remaining - 3);
+  for (const p of r.players) p.z = 3;
+  advance(r, 3);
+  expect(r.phase).toBe('moot');
+  advance(r, r.remaining - MOOT_SETTLE_SECONDS - 1);
+  for (const p of r.players) act(r, p, { t: 'vote', ballot: 'empty-chair' });
+  advance(r, 5);
+  act(r, r.players[1]!, { t: 'vote', ballot: r.players[2]!.id });
+  expect(r.closing).toBeNull();
+  advance(r, r.remaining);
+  expect(r.phase).toBe('night');
+  expect(r.remaining).toBe(PHASE_SECONDS.night);
 });
 
 test('light is personal and oil cannot go below zero or refill before day', () => {
@@ -150,8 +244,8 @@ test('all Hollow share one snuff, respecting sides, life, reach and phase', () =
   const { r, victim, attacker, hollow, fen } = night(7);
   const partner = hollow[1]!;
   const spare = fen[1]!;
-  Object.assign(partner, { x: 0, z: 0 });
-  Object.assign(spare, { x: 0, z: 0 });
+  Object.assign(partner, { x: 0, z: 2 });
+  Object.assign(spare, { x: 0, z: 2 });
   expect(canSnuff(r, attacker, partner)).toBe(false);
   expect(canSnuff(r, victim, spare)).toBe(false);
   victim.x = SNUFF_REACH + 0.001;
@@ -163,9 +257,9 @@ test('all Hollow share one snuff, respecting sides, life, reach and phase', () =
   expect(victim.status).toBe('snuffed');
   expect(spare.status).toBe('living');
   expect(r.events.at(-1)).toEqual({ to: victim.id, event: { kind: 'snuffed-you' } });
-  advance(r, r.remaining + PHASE_SECONDS.day + PHASE_SECONDS.moot);
-  Object.assign(partner, { x: 0, z: 0 });
-  Object.assign(spare, { x: 0, z: 0 });
+  advance(r, r.remaining + GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
+  Object.assign(partner, { x: 0, z: 2 });
+  Object.assign(spare, { x: 0, z: 2 });
   Object.assign(victim, { x: 0, z: 0 });
   expect(canSnuff(r, partner, victim)).toBe(false);
   expect(canSnuff(r, partner, spare)).toBe(true);
@@ -181,6 +275,7 @@ test.each(['fen', 'hollow'] as const)('%s can find, hide, and later show real ev
   step(r, attacker, { forward: 0, right: 1 });
   advance(r, 0.1);
   const trace = r.traces[0]!;
+  if (trace.taken) throw new Error('Trace was never collected');
   expect(attacker.residue).toContain(trace.residue);
   expect(trace.heading).toBeCloseTo(-Math.PI / 2);
   step(r, attacker, { yaw: 1 });
@@ -192,11 +287,11 @@ test.each(['fen', 'hollow'] as const)('%s can find, hide, and later show real ev
   finder.x = INTERACT_REACH + 0.1;
   act(r, finder, take);
   expect(r.traces).toHaveLength(1);
-  advance(r, r.remaining + PHASE_SECONDS.moot + PHASE_SECONDS.night);
-  Object.assign(finder, { x: 0, z: 0 });
+  advance(r, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot + PHASE_SECONDS.night);
+  Object.assign(finder, { x: trace.x, z: trace.z });
   act(r, finder, take);
   act(r, finder, take);
-  expect(r.traces).toHaveLength(0);
+  expect(r.traces).toEqual([{ taken: true, id: trace.id, x: trace.x, z: trace.z }]);
   expect(finder.evidence).toEqual([{ id: trace.id, heading: trace.heading, residue: trace.residue, foundAt: 'moothouse', day: 3 }]);
   const show = { t: 'show-evidence', id: trace.id } as const;
   act(r, finder, show);
@@ -207,6 +302,8 @@ test.each(['fen', 'hollow'] as const)('%s can find, hide, and later show real ev
   act(r, finder, show);
   expect(r.shown).toMatchObject([{ by: finder.id, evidence: { id: trace.id } }]);
   expect(finder.evidence).toEqual([]);
+  advance(r, r.remaining + PHASE_SECONDS.night);
+  expect(r.traces).toEqual([]);
 });
 
 test('late-night traces use silt if empty, the nearest floor at dawn, not a flying wisp', () => {
@@ -235,7 +332,7 @@ test('wisps fly through walls and get one nearby flicker per night without break
   act(r, victim, flicker);
   expect(r.events.filter(e => e.event.kind === 'flicker')).toHaveLength(1);
   expect(protectedByLamp(r.litLamps, lamp)).toBe(true);
-  advance(r, r.remaining + PHASE_SECONDS.day + PHASE_SECONDS.moot);
+  advance(r, r.remaining + GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
   expect(victim.flickerUsed).toBe(false);
 });
 
@@ -247,7 +344,7 @@ test.each([['tie', 2], ['empty chair', 3], ['missing votes', 0]] as const)('no b
     act(r, voter, { t: 'vote', ballot: kind === 'tie' ? r.players[0]!.id : 'empty-chair' });
   }
   advance(r, r.remaining);
-  expect(r.events.at(-2)?.event).toEqual({ kind: 'verdict', banished: null });
+  expect(r.events).toContainEqual({ event: { kind: 'verdict', banished: null } });
   expect(r.players.every(p => p.status === 'living')).toBe(true);
 });
 
