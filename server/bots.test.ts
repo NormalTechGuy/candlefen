@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest';
-import { GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, LAMP_BURNOUT_SECONDS, LAMP_RADIUS, PHASE_SECONDS } from '../shared/constants.ts';
+import { BREATHS_PER_NIGHT, EMBER_COST, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, LAMP_RADIUS, PHASE_SECONDS } from '../shared/constants.ts';
 import { LAMPS, PLACES, placeAt } from '../shared/layout.ts';
 import { advance, createRound, distanceSq } from '../shared/rules.ts';
 import { Bot, simulate } from './bots.ts';
 import type { BotTable } from './bots.ts';
-import { channel } from './view.ts';
+import { channel, viewFor } from './view.ts';
 
 const full = process.env.CANDLEFEN_BALANCE === '1';
 const trials = full ? 200 : 15;
@@ -15,7 +15,7 @@ function village(seats: number, trial: number) {
     id: `p${i}`, name: `Villager ${i}`, connected: false, bot: true, ackSeq: 0,
   }));
   const round = createRound(roster.map(s => s.id), seed);
-  const table: BotTable = { seats, tick: 0, host: roster[0]!.id, roster, round,
+  const table: BotTable = { seats, tick: 0, host: roster[0]!.id, roster, round, roundNumber: 1,
     bots: roster.map((_, i) => new Bot(seed ^ Math.imul(i + 1, 0x19cd57a1))) };
   const lines: string[] = [];
   function chat(i: number, text: string) {
@@ -71,7 +71,10 @@ test('workers share a station without standing on a human, visit other workplace
   const { table, round, chat } = village(7, 9);
   const site = PLACES.find(p => p.id === 'ferry')!.station!;
   table.bots[0] = null;
+  table.roster[0]!.bot = false;
+  table.roster[0]!.connected = true;
   Object.assign(round.players[0]!, site);
+  round.players[0]!.errand!.done = true;
   const workers = round.players.slice(1);
   for (const p of workers) p.errand!.place = 'ferry';
   const visited = new Set<string>();
@@ -88,6 +91,7 @@ test('workers share a station without standing on a human, visit other workplace
     }
   }
   expect(visited.size).toBeGreaterThan(2);
+  expect(round.pendingWax).toBe(workers.filter(p => p.side === 'fen').length);
   expect(round.time).toBeLessThan(PHASE_SECONDS.day);
 });
 
@@ -121,17 +125,64 @@ test('a named villager answers a recent audible question from their own observat
   expect(bot.phase).toBe('moot');
 });
 
+test('two witnesses of the same tally phrase it differently and never repeat it when asked twice', () => {
+  const { table, round } = village(5, 5);
+  const reports = new Set<string>();
+  for (const p of round.players) {
+    p.errand!.done = true;
+    p.errand!.place = 'ferry';
+  }
+  for (const seat of [0, 1]) {
+    const bot = new Bot(73);
+    const lines: string[] = [];
+    const think = () => bot.think(viewFor(table, seat), () => {}, line => lines.push(line));
+    round.remaining = PHASE_SECONDS.day;
+    think();
+    for (const site of PLACES) {
+      if (site.station && site.id !== 'ferry') {
+        Object.assign(round.players[seat]!, site.station);
+        think();
+      }
+    }
+    for (let n = 0; n < 2; n++) {
+      bot.hear(`What notches, Villager ${seat}?`, table.roster[seat]!.name, 'day', round.remaining);
+      round.remaining -= 3;
+      think();
+    }
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain('no notches');
+    reports.add(lines[0]!);
+  }
+  expect(reports.size).toBe(2);
+});
+
 test('a Fenfolk walker leaves the shelter of a dying lamp instead of waiting out the night', () => {
   const { table, round, chat } = village(7, 2);
   const who = round.players.find(p => p.side === 'fen')!;
   table.bots = table.bots.map((b, i) => i === who.seat ? b : null);
   advance(round, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
-  const lamp = LAMPS.find(l => l.id === round.burnouts[0])!;
-  simulate(table, LAMP_BURNOUT_SECONDS[0] - 1, chat);
-  expect(distanceSq(who, lamp)).toBeLessThan(LAMP_RADIUS ** 2);
+  simulate(table, 12, chat);
+  const lamp = LAMPS.find(l => round.litLamps.includes(l.id) && distanceSq(who, l) < LAMP_RADIUS ** 2)!;
+  expect(lamp).toBeDefined();
+  round.shelter[lamp.id] = 1;
   simulate(table, 8, chat);
   expect(round.litLamps).not.toContain(lamp.id);
   expect(distanceSq(who, lamp)).toBeGreaterThan(LAMP_RADIUS ** 2);
+});
+
+test.each(['fen', 'hollow'] as const)('a %s wisp gathers over the water and breathes for its own side', side => {
+  const { table, round, chat } = village(7, 4);
+  const wisp = round.players.find(p => p.side === side)!;
+  wisp.status = 'banished';
+  table.bots = table.bots.map((b, i) => i === wisp.seat ? b : null);
+  simulate(table, 100, chat);
+  expect(wisp.embers).toBeGreaterThanOrEqual(EMBER_COST * BREATHS_PER_NIGHT);
+  advance(round, round.remaining);
+  const initial = round.litLamps.length;
+  simulate(table, 15, chat);
+  expect(wisp.breaths).toBeGreaterThan(0);
+  if (side === 'fen') expect(round.litLamps.length).toBeGreaterThan(initial);
+  else expect(round.litLamps.length).toBeLessThanOrEqual(initial);
 });
 
 test('villagers do not all vote at once and a complete vote closes the moot early', () => {

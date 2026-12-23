@@ -7,8 +7,8 @@ import { BOARDWALKS, LAMPS, PLACES } from '../../../shared/layout.ts';
 import { bark, Carving, cos, dice, sin, Skin, TAU } from './carve.ts';
 import type { P } from './carve.ts';
 import type { Glow } from './furnish.ts';
+import { islands, waterLevel } from './shallows.ts';
 
-const waterLevel = -1.23;
 const pier = PLACES.find(p=>p.id==='ferry')!.floor;
 const occupied = [...BOARDWALKS,...PLACES.map(p => p.floor),{...pier,z1:pier.z1+3.16}];
 
@@ -36,9 +36,15 @@ function copse(material: Material, glow:Glow[]) {
         const x = rand()*1.6-.8,z = rand()*1.6-.8,h = .61+rand()*1.68, d = .07+rand()*.412;
         const t = rand()*TAU, tip:P = [x+sin(t)*d,h,z+cos(t)*d];
         const col = [0x7a7540,0x677247,0x887451,0x665c39][j%4]!;
-        c.face([x-.052,-.11,z],[x+.052,-.11,z],tip,null,col,Skin.Straw,1,.38);
-        c.face([x,-.11,z+.048],[x,-.11,z-.048],tip,null,col,Skin.Straw,1,.38);
-        if (j%6===0) c.rod(tip,[tip[0]+.03,h+.31,tip[2]],.036,.024,0x99582c,4);
+        if (j%6===0) {
+          // A full-width stem meets the seed head even when seen edge-on from the water.
+          c.face([x-.031,-.11,z],[x+.031,-.11,z],[tip[0]+.017,h,tip[2]],[tip[0]-.017,h,tip[2]],col,Skin.Straw,1,.38);
+          c.face([x,-.11,z+.031],[x,-.11,z-.031],[tip[0],h,tip[2]-.017],[tip[0],h,tip[2]+.017],col,Skin.Straw,1,.38);
+          c.rod(tip,[tip[0]+.03,h+.31,tip[2]],.036,.024,0x99582c,4);
+        } else {
+          c.face([x-.052,-.11,z],[x+.052,-.11,z],tip,null,col,Skin.Straw,1,.38);
+          c.face([x,-.11,z+.048],[x,-.11,z-.048],tip,null,col,Skin.Straw,1,.38);
+        }
       }
       for (let i=0;i<4;i++) c.turn(rand()*2-.9,.03+rand()*.028,rand()*2-.9,.18,.21,.018,0x55633a,Skin.Peat,1,7);
     }
@@ -46,9 +52,17 @@ function copse(material: Material, glow:Glow[]) {
     const mesh = new InstancedMesh(c.geometry(),material,count);
     mesh.receiveShadow = true;
     for (let i=0;i<count;) {
-      const x = (rand()-.5)*(tree?148:106), z = (rand()-.5)*(tree?148:106);
-      const gap = tree ? 4.14 : .79;
-      if (occupied.some(r=>x>r.x0-gap && x<r.x1+gap && z>r.z0-gap && z<r.z1+gap)) continue;
+      let x = (rand()-.5)*(tree?148:106), z = (rand()-.5)*(tree?148:106);
+      // Cluster a share of the existing reed budget on peat instead of adding instances.
+      if(!tree && i%5===0) {
+        const [cx,cz,r,yaw]=islands[(i/5+k*5)%islands.length]!;
+        const u=(rand()-.5)*r*1.48, v=(rand()-.5)*r*.45;
+        x=cx+u*cos(yaw)-v*sin(yaw); z=cz+u*sin(yaw)+v*cos(yaw);
+      } else {
+        const gap = tree ? 4.14 : .79;
+        if (occupied.some(r=>x>r.x0-gap && x<r.x1+gap && z>r.z0-gap && z<r.z1+gap)) continue;
+        if(tree && (x+21)**2+(z+37)**2<51) continue;
+      }
       const s = tree ? .59+rand()*1.41 : .51+rand()*.81;
       matrix.makeRotationY(rand()*TAU).scale(new Vector3(s,s,s)).setPosition(x,waterLevel,z);
       mesh.setMatrixAt(i++,matrix);

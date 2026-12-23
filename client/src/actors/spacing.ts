@@ -5,10 +5,10 @@ type Body = { seat: number; pos: XZ };
 const limit = 0.35;
 
 /** The parent group gets this offset; the interpolation samples and view stay untouched. */
-export function separate(offset: XZ, person: Body, others: Body[], right: XZ, dt: number): void {
+export function separate(offset: XZ, person: Body, others: Body[], right: XZ, dt: number, workStep?: XZ): void {
   const base = person.pos;
-  let x = 0;
-  let z = 0;
+  let x = workStep?.x ?? 0;
+  let z = workStep?.z ?? 0;
   for (const other of others) {
     if (other === person) continue;
     const dx = base.x - other.pos.x;

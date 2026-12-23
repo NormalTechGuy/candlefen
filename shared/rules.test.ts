@@ -1,11 +1,12 @@
 import { expect, test } from 'vitest';
 import {
-  ERRAND_SECONDS, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, INTERACT_REACH, LAMP_BURNOUT_SECONDS,
+  BREATH_SECONDS, BREATHS_PER_NIGHT, EMBER_COST, EMBER_REACH, EMBERS_AFLOAT, ERRAND_SECONDS,
+  GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, INTERACT_REACH, LAMP_SHELTER_SECONDS,
   LAMP_RADIUS, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS, MOOT_SETTLE_SECONDS, NIGHT_LAMPS, PHASE_SECONDS, SNUFF_REACH,
 } from './constants.ts';
-import { LAMPS, PLACES, seatPosition } from './layout.ts';
+import { BOARDWALKS, LAMPS, PLACES, seatPosition } from './layout.ts';
 import type { MoveInput, PlaceId } from './protocol.ts';
-import { act, advance, canSnuff, createRound, protectedByLamp } from './rules.ts';
+import { act, advance, canSnuff, createRound, distanceSq, protectedByLamp } from './rules.ts';
 import type { Player, Point, Round } from './rules.ts';
 
 function village(seats = 5, seed = 518): Round {
@@ -128,36 +129,149 @@ test('a seeded five lamps guard their exact radius, but an unlit lamp does not',
   expect(canSnuff(r, attacker, victim)).toBe(false);
 });
 
-test('seeded burnouts warn, then remove protection through dawn, even across a long frame', () => {
-  const { r, attacker, victim } = night();
-  const replay = night().r;
-  let elapsed = 0;
-  for (const time of LAMP_BURNOUT_SECONDS) {
-    const start = r.events.length;
-    advance(r, time - elapsed - LAMP_WARNING_SECONDS - 0.1);
-    expect(r.events).toHaveLength(start);
-    advance(r, 0.1);
-    const event = r.events.at(-1)!.event;
-    if (event.kind !== 'flicker') throw new Error('Missing warning');
-    const lamp = LAMPS.find(l => l.id === event.lamp)!;
-    for (const p of [attacker, victim]) Object.assign(p, { x: lamp.x - 1, z: lamp.z });
-    expect(canSnuff(r, attacker, victim)).toBe(false);
-    advance(r, LAMP_WARNING_SECONDS);
-    expect(canSnuff(r, attacker, victim)).toBe(true);
-    expect(r.litLamps).not.toContain(lamp.id);
-    elapsed = time;
+test('shelter pauses when empty, drains once for a group, warns once and can be spent by a lone Hollow', () => {
+  const { r, attacker, victim, fen } = night();
+  const lamp = LAMPS.find(l => r.litLamps.includes(l.id))!;
+  const under = { x: lamp.x - 1, z: lamp.z };
+  const away = { x: 0, z: 2 };
+  for (const p of r.players) Object.assign(p, away);
+  const ghost = fen[1]!;
+  ghost.status = 'snuffed';
+  Object.assign(ghost, under);
+  advance(r, 20);
+  expect(r.litLamps).toHaveLength(NIGHT_LAMPS);
+  for (const p of [attacker, victim]) Object.assign(p, under);
+  advance(r, LAMP_SHELTER_SECONDS - LAMP_WARNING_SECONDS - 1);
+  Object.assign(attacker, away);
+  Object.assign(victim, away);
+  advance(r, 12);
+  expect(r.events.some(e => e.event.kind === 'flicker')).toBe(false);
+  Object.assign(attacker, under);
+  advance(r, 1);
+  expect(r.events.at(-1)).toEqual({ event: { kind: 'flicker', lamp: lamp.id } });
+  advance(r, LAMP_WARNING_SECONDS - 0.1);
+  expect(protectedByLamp(r.litLamps, under)).toBe(true);
+  advance(r, 0.1);
+  Object.assign(victim, under);
+  expect(canSnuff(r, attacker, victim)).toBe(true);
+  expect(r.events.filter(e => e.event.kind === 'flicker')).toHaveLength(1);
+  expect(r.litLamps).toHaveLength(NIGHT_LAMPS - 1);
+});
+
+test('camping at a lamp then burning all the oil still leaves at least eight exposed seconds', () => {
+  const { r, victim, attacker } = night();
+  const lamp = LAMPS.find(l => r.litLamps.includes(l.id))!;
+  for (const p of [victim, attacker]) Object.assign(p, { x: lamp.x - 1, z: lamp.z });
+  let exposed = 0;
+  for (let i = 0; i < PHASE_SECONDS.night; i++) {
+    if (!r.litLamps.includes(lamp.id)) act(r, victim, { t: 'lantern', on: true });
+    if (canSnuff(r, attacker, victim)) exposed++;
+    advance(r, 1);
   }
-  advance(replay, elapsed);
-  expect(replay.events).toEqual(r.events);
-  expect(replay.litLamps).toEqual(r.litLamps);
-  expect(r.litLamps).toHaveLength(NIGHT_LAMPS - LAMP_BURNOUT_SECONDS.length);
+  expect(exposed).toBeGreaterThanOrEqual(8);
+  expect(exposed).toBe(PHASE_SECONDS.night - LAMP_SHELTER_SECONDS - LANTERN_OIL_SECONDS);
+});
+
+test('the seeded current keeps drifting embers over reachable water and replaces only a collected one', () => {
+  const r = village();
+  const ghost = r.players[0]!;
+  ghost.status = 'banished';
+  expect(r.embers).toEqual(village().embers);
+  const start = r.embers.map(e => ({ ...e }));
+  advance(r, 4);
+  for (let i = 0; i < r.embers.length; i++) {
+    const e = r.embers[i]!;
+    expect(distanceSq(e, start[i]!)).toBeGreaterThan(0);
+    expect(distanceSq(e, start[i]!)).toBeLessThan(1);
+    let distance = Infinity;
+    for (const rect of [...BOARDWALKS, ...PLACES.map(p => p.floor)]) {
+      const dx = Math.max(0, rect.x0 - e.x, e.x - rect.x1);
+      const dz = Math.max(0, rect.z0 - e.z, e.z - rect.z1);
+      distance = Math.min(distance, Math.hypot(dx, dz));
+    }
+    expect(distance).toBeGreaterThan(EMBER_REACH);
+    expect(distance).toBeLessThanOrEqual(11);
+  }
+  const spot = r.embers[0]!;
+  Object.assign(ghost, { x: spot.x, z: spot.z + EMBER_REACH + 0.01 });
+  step(r, ghost);
+  expect(ghost.embers).toBe(1);
+  expect(r.embers).toHaveLength(EMBERS_AFLOAT);
+  expect(distanceSq(spot, r.embers[0]!)).toBeGreaterThan(EMBER_REACH ** 2);
+  expect(r.embers.slice(1).map(e => e.id)).toEqual(start.slice(1).map(e => e.id));
+  const position = { x: ghost.x, z: ghost.z };
+  advance(r, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS - 4);
+  expect(r.phase).toBe('moot');
+  expect(ghost).toMatchObject(position);
+  Object.assign(ghost, { x: r.embers[1]!.x, z: r.embers[1]!.z });
+  step(r, ghost);
+  expect(ghost.embers).toBe(2);
+  advance(r, r.remaining);
+  expect(ghost.embers).toBe(2);
+});
+
+test('only a nearby wisp with enough embers can kindle, then draw, with a shared nightly cap', () => {
+  const { r, fen, attacker, victim } = night();
+  const wisp = fen[1]!;
+  wisp.status = 'snuffed';
+  const lamp = LAMPS.find(l => !r.litLamps.includes(l.id))!;
+  const kindle = { t: 'breathe', kind: 'kindle', lamp: lamp.id } as const;
+  const draw = { ...kindle, kind: 'draw' } as const;
+  const under = { x: lamp.x - 1, z: lamp.z };
+  for (const p of [attacker, victim]) Object.assign(p, under);
+  expect(canSnuff(r, attacker, victim)).toBe(true);
+  act(r, attacker, kindle);
+  wisp.embers = 3 * EMBER_COST;
+  act(r, wisp, kindle);
+  expect(wisp.embers).toBe(3 * EMBER_COST);
+  Object.assign(wisp, under);
+  wisp.embers = EMBER_COST - 1;
+  act(r, wisp, kindle);
+  expect(r.litLamps).not.toContain(lamp.id);
+  wisp.embers = 3 * EMBER_COST;
+  act(r, wisp, draw);
+  expect(wisp.breaths).toBe(0);
+  act(r, wisp, kindle);
+  expect(canSnuff(r, attacker, victim)).toBe(false);
+  expect(r.shelter[lamp.id]).toBe(BREATH_SECONDS);
+  act(r, wisp, kindle);
+  expect(wisp.embers).toBe(2 * EMBER_COST);
+  act(r, wisp, draw);
+  expect(canSnuff(r, attacker, victim)).toBe(true);
+  expect(wisp.breaths).toBe(BREATHS_PER_NIGHT);
+  act(r, wisp, kindle);
+  expect(r.litLamps).not.toContain(lamp.id);
+  expect(wisp.embers).toBe(EMBER_COST);
+  advance(r, r.remaining);
+  act(r, wisp, draw);
+  expect(wisp.embers).toBe(EMBER_COST);
+  for (const p of [attacker, victim]) Object.assign(p, { x: 0, z: 2 });
+  advance(r, GATHER_AFTER_SECONDS + GATHER_BELL_SECONDS + PHASE_SECONDS.moot);
+  expect(wisp).toMatchObject({ embers: EMBER_COST, breaths: 0 });
+});
+
+test('one unfinished worker outside holds the bell until their last second of work', () => {
+  const r = village();
+  const worker = r.players[2]!;
+  Object.assign(worker, station(worker.errand!.place));
+  advance(r, GATHER_AFTER_SECONDS - 1);
+  expect(r.gathering).toBeNull();
+  advance(r, 2);
+  expect(r.gathering).toEqual({ inside: 4, living: 5 });
+  expect(r.closing).toBeNull();
+  act(r, worker, { t: 'errand', active: true });
+  advance(r, ERRAND_SECONDS + 2);
+  expect(r.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS - 2 });
 });
 
 test('the bell needs an uninterrupted living majority after the gathering threshold', () => {
   const r = village(7);
   r.players[0]!.status = 'snuffed';
   const outside = r.players.slice(4);
-  for (const p of outside) p.z = 9;
+  for (const p of outside) {
+    p.z = 9;
+    p.errand!.done = true;
+  }
   advance(r, GATHER_AFTER_SECONDS);
   expect(r.closing).toBeNull();
   outside[0]!.z = 3;
@@ -176,7 +290,10 @@ test('the bell needs an uninterrupted living majority after the gathering thresh
 
 test('leaving and returning within one input packet still breaks an uninterrupted gathering', () => {
   const r = village();
-  for (const outside of r.players.slice(3)) outside.z = 10;
+  for (const outside of r.players.slice(3)) {
+    outside.z = 10;
+    outside.errand!.done = true;
+  }
   const walker = r.players[0]!;
   Object.assign(walker, { x: 0, z: 6.99 });
   advance(r, GATHER_AFTER_SECONDS + 4);

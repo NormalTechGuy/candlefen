@@ -23,15 +23,15 @@ export function haloTexture(): CanvasTexture {
   return new CanvasTexture(canvas);
 }
 
-export function flame(halo: CanvasTexture, cold: boolean) {
+function flame(halo: CanvasTexture) {
   const root = new Group();
-  const color = cold ? new Color(1.2, 3, 3.1) : new Color(5, 2.3, 0.45);
+  const color = new Color(5, 2.3, 0.45);
   const tongue = new Mesh(new CylinderGeometry(0.001, 0.024, 0.087, 7), new MeshBasicMaterial({ color }));
   const heart = new Mesh(new CylinderGeometry(0.024, 0.012, 0.031, 7), tongue.material);
   tongue.position.y = 0.072;
   heart.position.y = 0.015;
   const glow = new Sprite(new SpriteMaterial({
-    map: halo, color: cold ? 0x8fe4f4 : 0xff982f, blending: AdditiveBlending, depthWrite: false,
+    map: halo, color: 0xff982f, blending: AdditiveBlending, depthWrite: false,
   }));
   glow.position.y = 0.046;
   glow.scale.setScalar(0.47);
@@ -60,7 +60,7 @@ export function lanternFrame() {
 
 function lantern(material: MeshLambertMaterial, halo: CanvasTexture) {
   const root = lanternFrame().mesh(material);
-  const fire = flame(halo, false);
+  const fire = flame(halo);
   fire.root.position.y = 0.14;
   root.add(fire.root);
   const oil = new Mesh(new CylinderGeometry(0.079, 0.079, 1, 12), new MeshBasicMaterial({ color: 0xeb9232 }));
@@ -163,7 +163,7 @@ export function hands(halo: CanvasTexture) {
   thumb.position.set(0.06, 0.009, -0.021);
   free.add(fingers, thumb);
   fingers.add(ends);
-  const spark = flame(halo, false).root;
+  const spark = flame(halo).root;
   function closeOverFlame({ reach, grasp, flame }: SnuffMotion, scale: number) {
     fingers.rotation.x = -grasp * 1.56;
     ends.rotation.x = -grasp * 1.32;

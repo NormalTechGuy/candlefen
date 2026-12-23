@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { INPUT_DT, INTERACT_REACH, MAX_SEATS, MIN_SEATS, PLAYER_RADIUS, RUN_SPEED } from './constants.ts';
-import { DOOR_WIDTH, LAMPS, PLACES, canStand, seatPosition, stepMove, wallBetween } from './layout.ts';
+import { DOOR_WIDTH, LAMPS, PLACES, STATION_TABLES, canStand, seatPosition, stepMove, wallBetween } from './layout.ts';
 
 /** Flood fill on a grid finer than a doorway's clear width. */
 function reachable(): (x: number, z: number) => boolean {
@@ -21,7 +21,12 @@ function reachable(): (x: number, z: number) => boolean {
 
 test('every errand station, lamp and moot seat can be walked to from the Great Candle', () => {
   const canReach = reachable();
-  for (const place of PLACES) if (place.station) expect(canReach(place.station.x, place.station.z), place.id).toBe(true);
+  for (const place of PLACES) if (place.station) {
+    const table = STATION_TABLES.find(t => t.place === place.id)!;
+    expect(canStand((table.x0 + table.x1) / 2, (table.z0 + table.z1) / 2), place.id).toBe(false);
+    expect(canStand(place.station.x, place.station.z), place.id).toBe(true);
+    expect(canReach(place.station.x, place.station.z), place.id).toBe(true);
+  }
   expect(canStand(0, 0)).toBe(false);
   for (const lamp of LAMPS) {
     expect(canStand(lamp.x, lamp.z), lamp.id).toBe(false);

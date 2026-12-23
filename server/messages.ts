@@ -57,6 +57,7 @@ function valid(m: unknown): m is ClientMsg {
     case 'take-trace': case 'show-evidence': return id(m.id);
     case 'snuff': return id(m.target);
     case 'flicker': return id(m.lamp);
+    case 'breathe': return id(m.lamp) && (m.kind === 'kindle' || m.kind === 'draw');
     case 'vote': return id(m.ballot);
     case 'chat': return printable(m.text, CHAT_MAX);
     case 'rtc': return id(m.to) && signal(m.data);

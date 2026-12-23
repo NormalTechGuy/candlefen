@@ -9,10 +9,11 @@ function view(id = 'a', phase: Phase = 'day', self: Status = 'living', other: St
     pos: { x: 1, z: 0, moving: false, yaw: 0 }, working: false, lantern: false,
   };
   return {
-    t: 'view', tick: 1, phase, remaining: 10, day: 1, seats: 5, host: 'a', wax: 0, waxGoal: 12,
+    t: 'view', tick: 1, phase, remaining: 10, round: 1, day: 1, seats: 5, host: 'a', wax: 0, waxGoal: 12,
+    gathering: null, embers: [],
     players: [player], traces: [], litLamps: [], shown: [], ballots: {}, outcome: null, closing: null, notches: null,
     self: { id, side: null, status: self, x: 0, z: 0, ackSeq: 0, oil: 1, residue: [], errand: null,
-      evidence: [], canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false },
+      evidence: [], canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false, embers: 0, breathsLeft: 0 },
   };
 }
 

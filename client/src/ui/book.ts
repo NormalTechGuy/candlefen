@@ -173,7 +173,7 @@ export function ending(game: Game, view: View, history: string[]) {
   const wait = el('p', 'muted', 'The host can call another round.');
   const story = el('ol', 'chronicle');
   for (const event of history.slice(-4)) story.append(el('li', '', event));
-  sheet.append(el('div', 'eyebrow', `Day ${view.day} · Wax ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`),
+  sheet.append(el('div', 'eyebrow', `Round ${view.round} · Day ${view.day} · Wax ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`),
     el('h2', outcome.winner, `${sideName[outcome.winner]} win`), el('p', 'story', reason[outcome.reason]),
     story, roster(view, true), again, wait);
   return { page, update(v: View) {

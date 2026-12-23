@@ -1,8 +1,17 @@
 import type { Game } from '../contracts.ts';
-import type { View } from '../../../shared/protocol.ts';
+import type { SelfView, View } from '../../../shared/protocol.ts';
 import { icon } from './art.ts';
 import { button, el } from './dom.ts';
 import { ballotRows, evidenceText } from './rules.ts';
+
+export function mootAccess(self: Pick<SelfView, 'id' | 'status' | 'evidence'>) {
+  const watching = self.status !== 'living';
+  return {
+    watching,
+    showable: watching ? [] : self.evidence,
+    canVote: (target: string) => !watching && target !== self.id,
+  };
+}
 
 function sameRoll(previous: View, view: View) {
   return previous.players.length === view.players.length && view.players.every((p, i) => {
@@ -22,15 +31,16 @@ export function moot(game: Game, look: () => void) {
   const voting = el('section', 'plank voting');
   const rule = el('div', 'muted');
   const votes = el('div', 'votes');
-  voting.append(el('h3', '', 'Set your candle'), rule, votes);
+  const heading = el('h3');
+  voting.append(heading, rule, votes);
   const lookButton = button('Look around', look, 'look');
   panel.append(book, voting, lookButton);
   let previous: View | undefined;
   const buttons = new Map<string, HTMLButtonElement>();
   function update(view: View) {
     const { self, shown, players, ballots } = view;
-    const spectator = self.status !== 'living';
-    const changed = !previous || !sameRoll(previous, view);
+    const changed = !previous || previous.round !== view.round || previous.day !== view.day ||
+      previous.self.status !== self.status || !sameRoll(previous, view);
     if (changed || previous!.shown.length !== shown.length) {
       publicBook.replaceChildren(el('div', 'eyebrow', 'Shown at the moot'));
       if (!shown.length) publicBook.append(el('p', 'muted', 'No traces shown yet.'));
@@ -42,10 +52,11 @@ export function moot(game: Game, look: () => void) {
     }
     if (changed || previous!.self.evidence.length !== self.evidence.length) {
       const focused = privateBook.contains(document.activeElement);
-      privateBook.replaceChildren(el('div', 'eyebrow', 'Only you'));
-      if (spectator) privateBook.append(el('p', 'muted', 'Wisps watch without speaking.'));
-      else if (!self.evidence.length) privateBook.append(el('p', 'muted', 'No traces in your keeping.'));
-      else for (const e of self.evidence) {
+      const { watching, showable } = mootAccess(self);
+      privateBook.replaceChildren(el('div', 'eyebrow', watching ? 'Wisp' : 'Only you'));
+      if (watching) privateBook.append(el('p', 'muted', 'The dead can only watch.'));
+      else if (!showable.length) privateBook.append(el('p', 'muted', 'No traces in your keeping.'));
+      for (const e of showable) {
         const item = el('p', '', evidenceText(e));
         const show = button('Show', () => game.send({ t: 'show-evidence', id: e.id }), 'small primary');
         show.setAttribute('aria-label', `Show: ${evidenceText(e)}`);
@@ -56,18 +67,22 @@ export function moot(game: Game, look: () => void) {
     }
     if (changed || players.some(p => previous!.ballots[p.id] !== ballots[p.id])) {
       const options = ballotRows(players, ballots, self.id);
+      const access = mootAccess(self);
       if (changed) {
         const needed = Math.floor((options.length - 1) / 2) + 1;
-        rule.textContent = spectator ? `Wisp · ${needed} to banish` : `${needed} to banish · Vote freely`;
+        heading.textContent = access.watching ? 'Ballots' : 'Set your candle';
+        votes.tabIndex = pages.tabIndex = access.watching ? 0 : -1;
+        rule.textContent = access.watching ? `${needed} to banish` : `${needed} to banish · Vote freely`;
         votes.replaceChildren();
         buttons.clear();
       }
       for (const { name, target, voters, mine } of options) {
-        const canVote = !spectator && target !== self.id;
         let row = buttons.get(target);
         if (!row) {
+          const canVote = access.canVote(target);
           row = button('', () => { if (canVote) game.send({ t: 'vote', ballot: target }); }, 'ballot');
           row.setAttribute('aria-disabled', String(!canVote));
+          row.disabled = !canVote;
           votes.append(row);
           buttons.set(target, row);
         }

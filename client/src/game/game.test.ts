@@ -1,6 +1,6 @@
 import { PerspectiveCamera } from 'three';
 import { expect, test } from 'vitest';
-import { INPUT_DT, PLAYER_RADIUS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
+import { EMBER_COST, INPUT_DT, PLAYER_RADIUS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
 import { DOOR_WIDTH, LAMPS, PLACES, stepMove } from '../../../shared/layout.ts';
 import type { ClientMsg, View } from '../../../shared/protocol.ts';
 import { Controller } from './controller.ts';
@@ -13,10 +13,11 @@ const eye = { x: station.x, y: 1.62, z: station.z + 1.5 };
 function day(): View {
   return {
     t: 'view', tick: 1, phase: 'day', day: 1, remaining: 20, seats: 5, host: 'p', wax: 0, waxGoal: 12,
+    round: 1, gathering: null, embers: [],
     self: {
       id: 'p', x: eye.x, z: eye.z, ackSeq: 0, side: 'fen', status: 'living', oil: 40, residue: [],
       errand: { place: 'chandlery', progress: 0, done: false }, evidence: [],
-      canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false,
+      canSnuff: null, hunt: null, snuffUsed: false, flickerUsed: false, embers: 0, breathsLeft: 0,
     },
     players: [{ id: 'p', seat: 0, name: 'Alder', status: 'living', connected: true, working: false,
       bot: false, lantern: false, pos: { x: eye.x, z: eye.z, yaw: 0, moving: false } }],
@@ -136,17 +137,105 @@ test('a server-selected snuff wins even facing away, but never through a wall or
   expect(chooseFocus(view, here, Math.PI, 0)).toBeNull();
 });
 
-test('wisps focus only lit lamps and cannot flicker twice', () => {
+test('night wisps see both lamp states and can still breathe after flickering', () => {
   const view = day();
   const lamp = LAMPS[0]!;
-  view.phase = 'night';
   view.self.status = 'snuffed';
   const here = { x: lamp.x, y: 2.2, z: lamp.z + 1 };
   expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  view.phase = 'night';
+  expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'lamp', id: lamp.id, lit: false });
   view.litLamps = [lamp.id];
-  expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'lamp', id: lamp.id });
   view.self.flickerUsed = true;
-  expect(chooseFocus(view, here, 0, 0)).toBeNull();
+  expect(chooseFocus(view, here, 0, 0)).toEqual({ kind: 'lamp', id: lamp.id, lit: true });
+  expect(chooseFocus(view, here, Math.PI, 0)).toBeNull();
+});
+
+test('flicker is free but lit-only and once per night; a breath costs embers and a charge', () => {
+  const { target, controller, view, press, messages } = controls();
+  const lamp = LAMPS[0]!;
+  view.phase = 'night';
+  Object.assign(view.self, { status: 'banished', x: lamp.x, z: lamp.z + 1, breathsLeft: 1, embers: EMBER_COST - 1 });
+  controller.accept(view, null);
+  function tap(code: string) {
+    controller.update(0, view);
+    press(code);
+    target.dispatchEvent(Object.assign(new Event('keyup'), { code }));
+  }
+  tap('KeyE');
+  tap('KeyF');
+  expect(messages).toEqual([]);
+  view.self.embers++;
+  tap('KeyF');
+  view.litLamps = [lamp.id];
+  tap('KeyE');
+  view.self.flickerUsed = true;
+  tap('KeyE');
+  tap('KeyF');
+  view.self.breathsLeft = 0;
+  tap('KeyF');
+  view.litLamps = [];
+  tap('KeyF');
+  expect(messages).toEqual([
+    { t: 'breathe', lamp: lamp.id, kind: 'kindle' },
+    { t: 'flicker', lamp: lamp.id },
+    { t: 'breathe', lamp: lamp.id, kind: 'draw' },
+  ]);
+  controller.dispose();
+});
+
+test('a wisp glides through the moot bell and can disable all camera bob and banking', () => {
+  const { target, controller, view, press, camera, settings } = controls();
+  view.self.status = 'snuffed';
+  controller.accept(view, null);
+  press('KeyD');
+  controller.update(3 * INPUT_DT, view);
+  expect(camera.rotation.z).toBeLessThan(0);
+  const moot = { ...view, phase: 'moot' } as const;
+  controller.accept(moot, view);
+  settings.headBob = false;
+  controller.update(3 * INPUT_DT, moot);
+  const { x, y } = camera.position;
+  controller.update(3 * INPUT_DT, moot);
+  expect(camera.position.x).toBeGreaterThan(x);
+  expect(camera.rotation.z).toBe(0);
+  expect(camera.position.y).toBe(y);
+  target.dispatchEvent(new Event('blur'));
+  controller.update(3 * INPUT_DT, moot);
+  const stopped = camera.position.x;
+  controller.update(3 * INPUT_DT, moot);
+  expect(camera.position.x).toBe(stopped);
+  controller.dispose();
+});
+
+test('moot wisps send fractional inputs, reconcile a late ack and keep their gaze into night', () => {
+  const { target, controller, view, press, camera, messages } = controls();
+  view.self.status = 'banished';
+  controller.accept(view, null);
+  target.dispatchEvent(Object.assign(new Event('mousemove'), { movementX: 190, movementY: -110 }));
+  press('ArrowUp');
+  controller.update(3 * INPUT_DT, view);
+  const { x: pitch, y: yaw } = camera.rotation;
+  const moot = { ...view, phase: 'moot' } as const;
+  controller.accept(moot, view);
+  controller.update(3 * INPUT_DT, moot);
+  const moves = messages.filter(m => m.t === 'move');
+  expect(moves[0]!.inputs[0]!.forward).toBeGreaterThan(0);
+  expect(moves[0]!.inputs[0]!.forward).toBeLessThan(1);
+  expect(moves[1]!.inputs[2]!.forward).toBeGreaterThan(moves[0]!.inputs[0]!.forward);
+  const corrected = { ...moot, self: { ...view.self, x: 18, z: 23, ackSeq: 3 } };
+  controller.accept(corrected, moot);
+  controller.update(0, corrected);
+  expect(camera.position.x).toBeCloseTo(18 + moves[1]!.inputs.reduce((x, input) =>
+    x + stepMove({ x: 0, z: 0 }, input, true).x, 0));
+  const night = { ...corrected, phase: 'night' } as const;
+  controller.accept(night, corrected);
+  controller.update(3 * INPUT_DT, night);
+  expect(camera.rotation.x).toBe(pitch);
+  expect(camera.rotation.y).toBe(yaw);
+  expect(camera.position.z).toBeLessThan(23);
+  expect(camera.position.y).toBeGreaterThan(2);
+  controller.dispose();
 });
 
 test('settings clamp finite numbers, reject malformed fields and preserve valid swaps', () => {
@@ -172,7 +261,7 @@ function controls() {
   controller.setOpen(false);
   controller.update(0, view);
   const press = (code: string) => target.dispatchEvent(Object.assign(new Event('keydown'), { code }));
-  return { messages, view, controller, target, press, camera };
+  return { messages, view, controller, target, press, camera, settings };
 }
 
 test('blur releases a held errand, rebound movement and run even if no keyup arrives', () => {

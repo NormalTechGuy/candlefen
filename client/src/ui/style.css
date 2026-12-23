@@ -160,22 +160,26 @@
 }
 
 .candlefen-ui {
-  & :is(.clock,.errand,.oil,.bag,.cross,.prompt,.search,.commands,.notice,.guide,.caption,.toast,.look) { position: absolute; }
-  & .clock { left: var(--gap); top: var(--gap); display: grid; grid-template-columns: auto auto; gap: .08em 1.2em; align-items: center; }
+  & :is(.time-stack,.task-stack,.oil,.bag,.cross,.prompt,.commands,.notice,.guide,.caption,.toast,.look) { position: absolute; }
+  & .time-stack, & .task-stack { display: flex; flex-direction: column; align-items: flex-start; gap: .65em; top: var(--gap); max-width: 30vw; }
+  & .time-stack { left: var(--gap); }
+  & .task-stack { right: var(--gap); align-items: flex-end; }
+  & .clock { display: grid; grid-template-columns: auto auto; gap: .08em 1.2em; align-items: center; max-width: 100%; }
   & .clock h3 { display: flex; align-items: center; gap: .47em; }
   & .clock .glyph { color: var(--wax); width: 1em; height: 1em; }
   & time { font-size: 1.18em; color: var(--wax); text-align: end; }
   & .wax { grid-column: 1/-1; color: var(--pale); font-size: .88em; gap: 1.2em; }
   & .wax > :last-child { white-space: nowrap; }
   & .closing:not(:empty) { grid-column: 1/-1; padding-top: .25em; color: var(--wax); font-size: .9em; }
-  & .clock:has(.closing:not(:empty)) ~ .search { top: calc(var(--gap) + 6.8em); }
+  & .gathering:not(:empty) { grid-column: 1/-1; padding-top: .35em; font-size: .9em; }
+  & :is(.gathering,.closing,.notches):empty { display: none; }
   & .protection { display: flex; align-items: center; justify-content: flex-end; gap: .45em; font-weight: 600; color: var(--teal); }
   & .protection[data-shape=lantern] { color: var(--wax); }
   & .protection[data-shape=exposed] { color: #ffb09b; }
-  & .notches:not(:empty) { border-top: 1px solid var(--line); margin-top: .45em; padding-top: .35em; }
-  & .clock.at-moot, & .notice, & .prompt, & .cross, & .guide, & .commands, & .look, & .caption, & .toast { left: 50%; transform: translateX(-50%); }
-  & .errand, & .bag { right: var(--gap); text-align: right; border-left: none; border-right: 2px solid #b08d51; max-width: 30vw; }
-  & .errand { top: var(--gap); }
+  & .time-stack.at-moot, & .notice, & .prompt, & .cross, & .guide, & .commands, & .look, & .caption, & .toast { left: 50%; transform: translateX(-50%); }
+  & .task-stack .ink, & .bag { text-align: right; border-left: none; border-right: 2px solid #b08d51; max-width: 30vw; }
+  & .bag { right: var(--gap); }
+  & .task-stack .notches { font-size: .9em; color: var(--pale); border-right-color: var(--teal); }
   & .errand h3 { font-size: 1.3em; margin: .15em 0; }
   & .direction { color: var(--wax); }
   & .bag, & .oil, & .commands { bottom: var(--gap); }
@@ -185,10 +189,12 @@
   & meter { width: 8em; height: .75em; }
   & meter::-webkit-meter-bar { background: #394344; border: none; }
   & meter::-webkit-meter-optimum-value { background: var(--wax); }
-  & .search { top: calc(var(--gap) + 5.3em); left: var(--gap); max-width: 24vw; color: var(--vellum); }
+  & .search { max-width: 28vw; color: var(--vellum); }
   & .cross { top: 50%; width: 6px; height: 6px; border-radius: 50%; background: #ffeecb; box-shadow: 0 0 0 1px #1b170e, 0 0 5px #000; }
   & .prompt { top: 55%; text-align: center; border-left: none; max-width: 35vw; }
   & .prompt kbd { margin-right: .25em; }
+  & .prompt > div + div { margin-top: .35em; }
+  & .prompt:has(> div + div) { top: 53%; }
   & .guide, & .caption, & .notice, & .toast { max-width: 36vw; width: max-content; text-align: center; }
   & .guide { bottom: 14vh; display: flex; align-items: center; gap: .55em; font-size: .93em; }
   & .guide.at-moot { bottom: 16vh; max-width: 32vw; }
@@ -263,7 +269,8 @@
     &.large .ending .story { font-size: 1.1em; }
     &.large .chronicle { max-height: 27vh; overflow: auto; }
     &.large .lobby .sheet { gap: .35em; }
-    &.large .notice { top: 5vh; }
+    &.large .notice { top: 5vh; max-width: 33vw; }
+    &.large .prompt:has(> div + div) { font-size: .91em; max-width: 37vw; }
     &.large .guide { bottom: 15vh; }
     &.large .caption { bottom: 53%; }
   }

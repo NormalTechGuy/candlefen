@@ -1,11 +1,14 @@
 import type { PerspectiveCamera } from 'three';
-import { EYE_HEIGHT, INPUT_DT } from '../../../shared/constants.ts';
+import { EMBER_COST, EYE_HEIGHT, INPUT_DT } from '../../../shared/constants.ts';
 import type { MoveInput, View } from '../../../shared/protocol.ts';
 import type { Action, Focus, Game } from '../contracts.ts';
 import { chooseFocus } from './focus.ts';
 import { Prediction } from './prediction.ts';
 
-const roaming = (view: View) => view.phase === 'day' || view.phase === 'night';
+const roaming = (view: View) => view.phase === 'day' || view.phase === 'night' ||
+  (view.phase === 'moot' && view.self.status !== 'living');
+const acceleration = 9 * INPUT_DT;
+const approach = (speed: number, goal: number) => speed + Math.max(-acceleration, Math.min(acceleration, goal - speed));
 
 export class Controller {
   private events = new AbortController();
@@ -16,15 +19,20 @@ export class Controller {
   private clock = 0;
   private stride = 0;
   private bob = 0;
+  private glideForward = 0;
+  private glideRight = 0;
+  private bank = 0;
   private yaw = 0;
   private pitch = 0;
   private working = false;
   private open = true;
   private awaitingView = true;
+  private readonly handNear: number;
   focus: Focus = null;
 
   constructor(private game: Pick<Game, 'view' | 'settings' | 'pointerLocked' | 'send'>,
     private camera: PerspectiveCamera, target: Window = window) {
+    this.handNear = camera.near;
     const opts = { signal: this.events.signal };
     target.addEventListener('blur', this.release, opts);
     target.addEventListener('keydown', this.down, opts);
@@ -44,6 +52,7 @@ export class Controller {
 
   release = (): void => {
     this.keys.clear();
+    this.glideForward = this.glideRight = this.bank = 0;
     this.stopWorking();
   };
 
@@ -59,21 +68,30 @@ export class Controller {
     if (element?.isContentEditable || element?.tagName === 'INPUT' || element?.tagName === 'TEXTAREA') return;
     const action = (Object.keys(settings.keys) as Action[]).find(key => settings.keys[key] === event.code);
     if (!action || action === 'chat' || action === 'role' || action === 'menu') return;
+    if (view.phase === 'moot' && action === 'interact') return;
     event.preventDefault();
     if (event.repeat || this.keys.has(action)) return;
     this.keys.add(action);
-    if (action === 'lantern' && view.phase === 'night' && view.self.status === 'living') {
+    const f = this.focus;
+    if (view.self.status !== 'living') {
+      if (view.phase !== 'night' || f?.kind !== 'lamp') return;
+      if (action === 'interact' && f.lit && !view.self.flickerUsed) {
+        this.game.send({ t: 'flicker', lamp: f.id });
+      } else if (action === 'lantern' && view.self.embers >= EMBER_COST && view.self.breathsLeft > 0) {
+        this.game.send({ t: 'breathe', lamp: f.id, kind: f.lit ? 'draw' : 'kindle' });
+      }
+      return;
+    }
+    if (action === 'lantern' && view.phase === 'night') {
       const me = view.players.find(p => p.id === view.self.id);
       if (me) this.game.send({ t: 'lantern', on: !me.lantern });
     }
     if (action !== 'interact') return;
-    const f = this.focus;
     if (f?.kind === 'errand') {
       this.working = true;
       this.game.send({ t: 'errand', active: true });
     } else if (f?.kind === 'trace') this.game.send({ t: 'take-trace', id: f.id });
     else if (f?.kind === 'snuff') this.game.send({ t: 'snuff', target: f.target });
-    else if (f?.kind === 'lamp') this.game.send({ t: 'flicker', lamp: f.id });
   };
 
   private up = (event: KeyboardEvent): void => {
@@ -93,12 +111,22 @@ export class Controller {
 
   accept(view: View, previous: View | null): void {
     const { self } = view;
-    if (!previous || this.awaitingView || previous.phase !== view.phase || previous.self.status !== self.status) {
+    // A wisp keeps flying through the bell, without losing held controls or resetting its gaze.
+    const flying = self.status !== 'living' && previous && roaming(previous) && roaming(view);
+    if (!previous || this.awaitingView || previous.round !== view.round || previous.self.status !== self.status ||
+        (!flying && previous.phase !== view.phase)) {
       this.release();
       this.focus = null;
       this.packet = [];
       this.elapsed = this.bob = 0;
       this.prediction.reset(self, self.status !== 'living', this.awaitingView);
+      // Wisps phase through structures: clip the lamp glass and wall faces
+      // before they fill the lens. The living need their hands much closer.
+      const near = self.status === 'living' ? this.handNear : 0.34;
+      if (this.camera.near !== near) {
+        this.camera.near = near;
+        this.camera.updateProjectionMatrix();
+      }
       this.awaitingView = false;
       const pos = view.players.find(p => p.id === self.id)?.pos;
       this.yaw = pos?.yaw ?? Math.atan2(self.x, self.z);
@@ -120,8 +148,15 @@ export class Controller {
       while (this.elapsed >= INPUT_DT) {
         this.elapsed -= INPUT_DT;
         const old = sim.current;
-        this.packet.push(sim.step(forward, right, this.yaw, keys.has('run')));
-        distance += Math.hypot(sim.current.x - old.x, sim.current.z - old.z);
+        if (wisp) {
+          // Accelerate the same analogue inputs we send, so replay needs no private velocity state.
+          this.glideForward = approach(this.glideForward, forward);
+          this.glideRight = approach(this.glideRight, right);
+          this.packet.push(sim.step(this.glideForward, this.glideRight, this.yaw, false));
+        } else {
+          this.packet.push(sim.step(forward, right, this.yaw, keys.has('run')));
+          distance += Math.hypot(sim.current.x - old.x, sim.current.z - old.z);
+        }
         if (this.packet.length === 3) {
           this.game.send({ t: 'move', inputs: this.packet });
           this.packet = [];
@@ -133,9 +168,18 @@ export class Controller {
       } else this.bob = 0;
     }
     const pos = sim.render(this.elapsed / INPUT_DT, dt);
-    const height = wisp ? 2.18 + 0.08 * Math.sin(this.clock * 1.8) : view.phase === 'moot' ? 1.28 : EYE_HEIGHT;
+    let height = view.phase === 'moot' ? 1.28 : EYE_HEIGHT;
+    let roll = this.bob * 0.004 * Math.sin(this.stride);
+    if (wisp) {
+      height = 2.18;
+      if (this.game.settings.headBob) {
+        this.bank += (-this.glideRight * 0.026 - this.bank) * (1 - Math.exp(-dt * 7));
+        height += 0.052 * Math.sin(this.clock * 1.8);
+        roll = this.bank;
+      } else this.bank = 0;
+    }
     this.camera.position.set(pos.x, height + this.bob * 0.022 * Math.sin(this.stride * 2), pos.z);
-    this.camera.rotation.set(this.pitch, this.yaw, this.bob * 0.004 * Math.sin(this.stride), 'YXZ');
+    this.camera.rotation.set(this.pitch, this.yaw, roll, 'YXZ');
     this.focus = chooseFocus(view, this.camera.position, this.yaw, this.pitch);
     if (this.focus?.kind !== 'errand') this.stopWorking();
   }

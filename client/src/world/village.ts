@@ -3,6 +3,7 @@ import type { Place, Rect } from '../../../shared/layout.ts';
 import type { PlaceId } from '../../../shared/protocol.ts';
 import { bark, brass, Carving, cos, flax, iron, sin, Skin, TAU, wood } from './carve.ts';
 import type { P } from './carve.ts';
+import { shallows } from './shallows.ts';
 
 const floors = PLACES.map(place => place.floor);
 const decks = [...floors, ...BOARDWALKS];
@@ -101,6 +102,7 @@ export function boardwalks() {
       c.beam([x+dx,1.78,z+dz],[x+dx*1.3,2.32,z+dz*1.3],.032,.032,bronze);
     }
   }
+  shallows(c);
   return c.geometry();
 }
 

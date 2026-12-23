@@ -43,7 +43,8 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
 
 1. **Errands.** Each player gets one errand per day at a named place. Finishing it adds wax to the Great Candle.
    Each workplace carries a notch for everyone who worked there that day, so a claimed alibi can be checked.
-   After 45 s, the bell rings early once most of the living have gathered in the moothouse.
+   After 45 s, the bell rings early once most of the living have gathered in the moothouse and nobody outside
+   still has an errand to finish.
 2. **Residue.** Visiting a place leaves its residue on you: beeswax, eel scale, reed pollen, peat ash or
    river silt. You carry the two most recent.
 3. **Traces.** A snuffing leaves a trace at the spot: one residue the culprit carried, plus wet footprints
@@ -55,10 +56,12 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
    The moot closes early once every living ballot is set and has not changed for 10 s.
 6. **Lanterns.** Light protects: a Hollow cannot snuff someone standing in a lit lamp's radius. Oil is limited
    and refills only by day, so staying lit all night is not possible. At night the living can read a name only
-   on someone standing in light; anyone else is a shape in the dark. Five lamps are lit at dusk and three burn
-   out during the night, each guttering first, so nobody can wait out the night in one place.
+   on someone standing in light; anyone else is a shape in the dark. Five lamps are lit at dusk. Each holds
+   18 s of shelter and burns down only while a living person stands in its light, Hollow included, so staying
+   put spends it and a Hollow may burn one out on purpose. A lamp gutters before it dies.
 7. **Wisps.** The snuffed and the banished become wisps. They fly, see everything, talk only to other wisps,
-   and may make one lamp flicker each night. Nobody sits out.
+   and may make one lamp flicker each night. In every phase they gather embers drifting over the fen, and at
+   night spend them to kindle a dark lamp or draw from a lit one. The living see only the lamps. Nobody sits out.
 
 **Fenfolk win** when every Hollow is banished, or when the Great Candle is complete at dawn.
 **Hollow win** when living Hollow equal or outnumber living Fenfolk.

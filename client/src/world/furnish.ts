@@ -1,4 +1,4 @@
-import { canStand, GREAT_CANDLE_RADIUS, seatPosition } from '../../../shared/layout.ts';
+import { canStand, GREAT_CANDLE_RADIUS, PLACES, seatPosition, STATION_TABLES } from '../../../shared/layout.ts';
 import type { Place } from '../../../shared/layout.ts';
 import type { TraceView } from '../../../shared/protocol.ts';
 import { bark, brass, Carving, cos, flax, iron, sin, Skin, TAU, wood } from './carve.ts';
@@ -6,6 +6,13 @@ import type { P } from './carve.ts';
 
 export type Glow = [number, number, number, number];
 const cream = 0xffe0a4;
+
+/** Both the baked rail and the viewer's removable tally panel follow the same solid. */
+export const benches=STATION_TABLES.map(table=>{
+  const station=PLACES.find(p=>p.id===table.place)!.station!;
+  const mid=(table.z0+table.z1)/2, side=Math.sign(mid-station.z);
+  return {table,mid,side,rail:mid+side*.27};
+});
 
 function votive(c: Carving, glow: Glow[], x:number, y:number, z:number, size:number) {
   c.turn(x,y,z,.068,.061,size,cream,Skin.Wax,1.38,7);
@@ -150,8 +157,9 @@ function boat(c:Carving, x:number,z:number) {
 
 export function furnish(c:Carving, place:Place, glow: Glow[]) {
   if (!place.station) { chamber(c,glow); return; }
-  const {x,z} = place.station, {x0,x1,z1,z0} = place.floor;
-  const sx = x>(x0+x1)/2 ? 1 : -1, sz = z>(z0+z1)/2 ? 1 : -1;
+  const {x,z} = place.station, {x0,x1,z1} = place.floor;
+  const {table,mid,side:sz,rail}=benches.find(b=>b.table.place===place.id)!;
+  const sx = x>(x0+x1)/2 ? 1 : -1;
   const xw = x+sx*1.46, zw = z+sz*1.42;
   // Open chevrons, not a second protection ring around the bench.
   for (const d of [-1,1]) for (const e of [-1,1]) {
@@ -159,14 +167,16 @@ export function furnish(c:Carving, place:Place, glow: Glow[]) {
     const end:P=[x+d*.46,.009,z+e*.47];
     c.face(tip,end,[end[0]-.061*d,.009,end[2]],[tip[0]-.115*d,.009,z],brass,Skin.Wax,2.4);
   }
+  const halfDepth=(table.z1-table.z0)/2;
   for (const a of [-1,1]) {
-    c.box(x+a*1.1,.397,z+sz*.81,.159,.794,.47,bark);
-    c.beam([x-1.33,.822,z+sz*.84+a*.226],[x+1.33,.822,z+sz*.84+a*.226],.441,.123,wood);
-    c.beam([x+a*1.14,.044,z+sz*.84],[x+a*.64,.773,z+sz*.84],.084,.098,bark);
+    const end=a<0?table.x0:table.x1;
+    const strip=mid+a*(halfDepth+.01)/2;
+    c.box(end-a*.23,.397,mid,.159,.794,.47,bark);
+    c.beam([table.x0,.822,strip],[table.x1,.822,strip],halfDepth-.01,.123,wood);
+    c.beam([end-a*.19,.044,mid],[end-a*.69,.773,mid],.084,.098,bark);
   }
   for (let i=0;i<3;i++) votive(c,glow,x-sx*.94,.885,z+sz*(.64+i*.211),.148+.312*c.rand());
   // The tally hangs above the oath-knot. Only the lower, worn edge bears old scars.
-  const rail=z+sz*1.11;
   for (const d of [-1,1]) {
     c.beam([x+d*1.18,.86,rail],[x+d*1.18,2.67,rail],.094,.124,bark);
     c.turn(x+d*1.18,2.55,rail,.097,.017,.21,brass);

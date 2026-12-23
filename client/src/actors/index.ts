@@ -7,7 +7,8 @@ import { LANTERN_OIL_SECONDS, MAX_SEATS } from '../../../shared/constants.ts';
 import type { PlayerView, View } from '../../../shared/protocol.ts';
 import { protectedByLamp } from '../../../shared/rules.ts';
 import type { CreateActors } from '../contracts.ts';
-import { flame, haloTexture, hands } from './lantern.ts';
+import { fenLights } from './embers.ts';
+import { haloTexture, hands } from './lantern.ts';
 import { puppet } from './pose.ts';
 import { separate } from './spacing.ts';
 import { SnuffMotion } from './snuff.ts';
@@ -82,7 +83,6 @@ function waterVeil() {
 class Person {
   readonly root = new Group();
   readonly model;
-  readonly wisp;
   readonly tag;
   fade = 0;
   readonly pos: Vector3;
@@ -91,12 +91,11 @@ class Person {
   halfHeight = 0;
   depth = 0;
 
-  constructor(readonly seat: number, readonly name: string, halo: CanvasTexture) {
+  constructor(readonly seat: number, readonly name: string) {
     this.model = puppet(seat);
     this.pos = this.model.root.position;
-    this.wisp = flame(halo, true);
     this.tag = label(name);
-    this.root.add(this.model.root, this.wisp.root, this.tag.sprite);
+    this.root.add(this.model.root, this.tag.sprite);
   }
 }
 
@@ -104,6 +103,8 @@ export const createActors: CreateActors = (game, scene, camera) => {
   const halo = haloTexture();
   const people = new Map<string, Person>();
   const first = hands(halo);
+  const lights = fenLights(camera);
+  scene.add(lights.mesh);
   const veil = waterVeil();
   const snuff = new SnuffMotion();
   camera.add(first.rig, first.free, first.spark, veil.sheet);
@@ -165,7 +166,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
       if (p.id === view.self.id) continue;
       let actor = people.get(p.id);
       if (!actor && p.pos) {
-        actor = new Person(p.seat, p.name, halo);
+        actor = new Person(p.seat, p.name);
         people.set(p.id, actor);
         scene.add(actor.root);
       }
@@ -188,12 +189,15 @@ export const createActors: CreateActors = (game, scene, camera) => {
     first.rig.visible = roaming && (!wisp || gutter > 0);
     first.free.visible = roaming && !wisp;
     const lit = view.phase === 'night' && self?.lantern === true && view.self.oil > 0 && !wisp;
-    handLight.visible = view.phase === 'night' || (roaming && wisp);
+    handLight.visible = view.phase === 'night';
     handLight.intensity = 0;
-    if (roaming && wisp && gutter === 0) {
+    // A flying camera can get arbitrarily close to walls. Keep a soft,
+    // range-limited fill without the singularity of a real point source.
+    handLight.decay = wisp && gutter === 0 ? 0 : 2;
+    if (handLight.visible && wisp && gutter === 0) {
       handLight.position.copy(camera.position);
       handLight.color.copy(coldColor);
-      handLight.intensity = 2.1;
+      handLight.intensity = 0.36;
     }
     if (!first.rig.visible) return;
     const distance = Math.min(0.32, camera.position.distanceTo(prior));
@@ -208,11 +212,14 @@ export const createActors: CreateActors = (game, scene, camera) => {
     const f = Math.tan(perspective.fov * Math.PI / 360) / 0.727;
     const aspect = Math.min(1.25, perspective.aspect / 1.55);
     // A near-field view model keeps the metalwork clear of walls at collision distance.
-    const scale = f * 0.36;
+    // During the victim's half-second gutter the camera has already gained
+    // its longer wisp clipping plane. Keep the last flame in view as it dies.
+    const rigDepth = wisp ? 2 : 1;
+    const scale = f * 0.36 * rigDepth;
     first.rig.scale.setScalar(scale);
     first.free.scale.setScalar(scale);
     first.rig.position.set((0.46 * aspect + tilt * 0.21 + bob * 0.013 * Math.cos(stride)) * scale,
-      (-0.425 + bob * 0.011 * Math.sin(2 * stride) + Math.sin(time * 1.9) * 0.004 - work * 0.048) * scale, -0.269);
+      (-0.425 + bob * 0.011 * Math.sin(2 * stride) + Math.sin(time * 1.9) * 0.004 - work * 0.048) * scale, -0.269 * rigDepth);
     first.rig.rotation.z = tilt + bob * 0.034 * Math.sin(stride) + 0.009 * Math.sin(time * 2.2);
     first.free.position.set((-0.415 * aspect + work * 0.2) * scale,
       (-0.42 + bob * Math.sin(stride) * 0.022 + work * (0.121 + 0.036 * Math.sin(time * 6.8))) * scale, -0.193 - work * 0.043);
@@ -223,7 +230,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
       const strength = gutter > 0 ? gutter * 2 * (reduced ? 1 : 0.7 + 0.3 * Math.sin(time * 29)) : 1;
       handLight.color.copy(flameColor);
       handLight.intensity = 3.9 * pulse * strength;
-      handLight.position.set(0.09, -0.06, -0.18);
+      handLight.position.set(0.09, -0.06, -0.18).multiplyScalar(rigDepth);
       camera.localToWorld(handLight.position);
     } else if (first.spark.visible) {
       handLight.color.copy(flameColor);
@@ -235,9 +242,17 @@ export const createActors: CreateActors = (game, scene, camera) => {
 
   // Prioritise the seat in the sightline, then nearer names. These rectangles
   // are in projected coordinates, so FOV and text-scale changes are included.
-  function arrangeNames(moot: boolean) {
+  function arrangeNames(view: View) {
     tags.sort(priority);
+    const moot = view.phase === 'moot';
+    const voting = moot && !game.pointerLocked && view.self.status === 'living';
     const projection = camera.projectionMatrix.elements;
+    const em = Math.max(16, Math.min(20, innerWidth * 0.01)) * game.settings.textScale;
+    const inset = Math.max(12, Math.min(36, innerWidth * 0.02));
+    const side = inset * 2 / innerWidth;
+    const bottom = -1 + 2 * (inset + 5.5 * em) / innerHeight;
+    const left = 1 - 2 * (inset + 13 * em) / innerHeight;
+    const right = 1 - 2 * (inset + 10 * em) / innerHeight;
     for (let i = 0; i < tags.length; i++) {
       const actor = tags[i]!;
       const { sprite, aspect } = actor.tag;
@@ -245,13 +260,26 @@ export const createActors: CreateActors = (game, scene, camera) => {
       const size = (0.079 + 0.026 * actor.depth) * game.settings.textScale * (focused ? 1.2 : 1);
       sprite.scale.set(aspect * size, size, 1);
       sprite.material.opacity *= moot && !focused ? 0.53 : 1;
-      sprite.material.depthTest = !moot;
+      sprite.material.depthTest = !moot || view.self.status !== 'living';
       actor.halfHeight = projection[5] * size / (2 * actor.depth);
       actor.halfWidth = projection[0] * size * aspect / (2 * actor.depth);
       const screen = actor.screen.copy(sprite.position).add(actor.root.position).project(camera);
-      if (focused) {
-        screen.x = Math.max(actor.halfWidth - 1, Math.min(1 - actor.halfWidth, screen.x));
-        screen.y = Math.max(actor.halfHeight - 1, Math.min(1 - actor.halfHeight, screen.y));
+      const outer = voting ? 0.36 : 1;
+      if (focused) screen.x = Math.max(actor.halfWidth - outer, Math.min(outer - actor.halfWidth, screen.x));
+      else if (Math.abs(screen.x) + actor.halfWidth > outer) {
+        sprite.visible = false;
+        continue;
+      }
+      let top = 1;
+      if (screen.x - actor.halfWidth < -0.4 + side) top = left;
+      if (screen.x + actor.halfWidth > 0.36 - side) top = Math.min(top, right);
+      const y = Math.max(bottom + actor.halfHeight, Math.min(top - actor.halfHeight, screen.y));
+      if (top - bottom < 2 * actor.halfHeight || (!focused && Math.abs(y - screen.y) > 0.15)) {
+        sprite.visible = false;
+        continue;
+      }
+      if (focused || y !== screen.y) {
+        screen.y = y;
         sprite.position.copy(screen).unproject(camera).sub(actor.root.position);
       }
       for (let j = 0; j < i; j++) {
@@ -273,6 +301,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
     update(dt, view) {
       time += dt;
       const at = performance.now();
+      lights.begin(view, lastView, time, dt);
       if (view !== lastView) record(view, at);
       camera.getWorldDirection(forward);
       right.set(-forward.z, 0, forward.x).normalize();
@@ -306,14 +335,18 @@ export const createActors: CreateActors = (game, scene, camera) => {
       for (const p of view.players) {
         const actor = people.get(p.id);
         if (!actor) continue;
-        const { model, tag, wisp, pos } = actor;
+        const { model, tag, pos } = actor;
+        const spirit = p.status !== 'living';
+        if (spirit && view.self.status === 'living') {
+          actor.root.visible = false;
+          continue;
+        }
         actor.fade = Math.max(0, Math.min(1, actor.fade + dt * (p.pos ? 7 : -6)));
         if (p.status !== 'living' || moot) actor.root.position.set(0, 0, 0);
-        else if (p.pos) separate(actor.root.position, actor, bodies, right, dt);
+        else if (p.pos) separate(actor.root.position, actor, bodies, right, dt, model.workStep);
         bounds.center.set(pos.x, 1.18, pos.z).add(actor.root.position);
         actor.root.visible = actor.fade > 0 && frustum.intersectsSphere(bounds);
         if (!actor.root.visible) continue;
-        const spirit = p.status !== 'living';
         model.root.visible = !spirit;
         if (!spirit) model.animate(p, time, dt, bounds.center.distanceToSquared(camera.position) > 144, p.seat % 2 === frameParity);
         model.material.opacity = actor.fade;
@@ -325,13 +358,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
           contact.makeScale(actor.fade, 1, actor.fade).setPosition(bounds.center.x, 0.019, bounds.center.z);
           contacts.setMatrixAt(contacts.count++, contact);
         }
-        wisp.root.visible = spirit;
-        if (spirit) {
-          wisp.root.position.set(pos.x, 1.96 + Math.sin(time * 2 + p.seat) * 0.115, pos.z);
-          wisp.root.scale.set(2.8, 3.6 + Math.sin(time * 4 + p.seat) * 0.48, 2.8);
-          wisp.tongue.rotation.z = 0.21 * Math.sin(time * 2.1 + p.seat);
-          wisp.glow.material.opacity = 0.81 * actor.fade;
-        }
+        if (spirit) lights.spirit(p, pos, time, actor.fade);
         tag.sprite.position.copy(pos);
         tag.sprite.position.y = spirit ? 2.67 : 1.73 * model.height + (view.phase === 'moot' ? 0.22 : 0.53);
         delta.copy(tag.sprite.position).add(actor.root.position).sub(camera.position);
@@ -369,7 +396,8 @@ export const createActors: CreateActors = (game, scene, camera) => {
           secondNear = actor;
         }
       }
-      if (tags.length) arrangeNames(moot);
+      lights.finish();
+      if (tags.length) arrangeNames(view);
       for (let i = 0; i < near.length; i++) {
         const light = near[i]!;
         light.visible = castLight;
@@ -394,6 +422,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
       }
       contacts.dispose();
       disposeTree(contacts);
+      disposeTree(lights.mesh);
       disposeTree(first.rig);
       disposeTree(first.free);
       disposeTree(first.spark);

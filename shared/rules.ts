@@ -1,9 +1,10 @@
 import {
-  ERRAND_SECONDS, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, INTERACT_REACH, LAMP_BURNOUT_SECONDS,
-  LAMP_RADIUS, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS, MOOT_SETTLE_SECONDS, NIGHT_LAMPS,
+  BREATH_SECONDS, BREATHS_PER_NIGHT, EMBER_COST, EMBER_REACH, EMBERS_AFLOAT, ERRAND_SECONDS,
+  GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, HUNT_SENSE_RANGE, INTERACT_REACH,
+  LAMP_RADIUS, LAMP_SHELTER_SECONDS, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS, MOOT_SETTLE_SECONDS, NIGHT_LAMPS,
   PHASE_SECONDS, RESIDUE_CARRIED, SNUFF_REACH, hollowCount, waxGoal,
 } from './constants.ts';
-import { LAMPS, PLACES, placeAt, seatPosition, stepMove, wallBetween } from './layout.ts';
+import { BOARDWALKS, LAMPS, PLACES, placeAt, seatPosition, stepMove, wallBetween } from './layout.ts';
 import type {
   Ballot, ClientMsg, Evidence, GameEvent, MoveInput, PlaceId, PlayerId, Residue, SelfView, Side,
   Status, TraceView, View,
@@ -27,6 +28,9 @@ export interface Player extends Point {
   errand: SelfView['errand'];
   evidence: Evidence[];
   flickerUsed: boolean;
+  embers: number;
+  breaths: number;
+  scent: { heading: number; refresh: number } | null;
 }
 
 interface Departure extends Point {
@@ -42,7 +46,10 @@ export interface Round {
   time: number;
   remaining: number;
   closing: View['closing'];
-  burnouts: string[];
+  gathering: View['gathering'];
+  shelter: Record<string, number>;
+  embers: View['embers'];
+  current: { seed: number; serial: number; origins: Point[]; angles: number[] };
   seed: number;
   wax: number;
   pendingWax: number;
@@ -80,9 +87,55 @@ export function distanceSq(a: Point, b: Point): number {
   return (b.x - a.x) ** 2 + (b.z - a.z) ** 2;
 }
 
+// The current runs in small circles in the gaps between decks. Keep even the nearest
+// edge of each orbit beyond grabbing distance from the boards.
+const pools: Point[] = [];
+const decks = [...BOARDWALKS, ...PLACES.map(p => p.floor)];
+for (let x = -36; x <= 36; x += 6) for (let z = -24; z <= 36; z += 6) {
+  let nearest = Infinity;
+  for (const d of decks) {
+    const dx = Math.max(d.x0 - x, 0, x - d.x1);
+    const dz = Math.max(d.z0 - z, 0, z - d.z1);
+    nearest = Math.min(nearest, dx * dx + dz * dz);
+  }
+  if (nearest > (EMBER_REACH + 1) ** 2 && nearest <= 100) pools.push({ x, z });
+}
+
+function placeEmber(r: Round, i: number): void {
+  const c = r.current;
+  // Each pool is six metres from its neighbours. Test each at most once; a wisp
+  // can exclude only one pool and there are more than players plus embers.
+  let j = Math.floor(random(c) * pools.length);
+  while (c.origins.includes(pools[j]!) || r.players.some(p =>
+    p.status !== 'living' && distanceSq(p, pools[j]!) < (EMBER_REACH + 1) ** 2)) j = (j + 1) % pools.length;
+  const origin = c.origins[i] = pools[j]!;
+  const angle = c.angles[i] = random(c) * Math.PI * 2;
+  r.embers[i] = { id: `e${++c.serial}`, x: origin.x + Math.cos(angle), z: origin.z + Math.sin(angle) };
+}
+
+function collect(r: Round, p: Player): void {
+  for (let i = 0; i < r.embers.length; i++) {
+    if (distanceSq(p, r.embers[i]!) > EMBER_REACH ** 2) continue;
+    p.embers++;
+    placeEmber(r, i);
+  }
+}
+
+function drift(r: Round, dt: number): void {
+  for (let i = 0; i < r.embers.length; i++) {
+    const origin = r.current.origins[i]!;
+    const angle = r.current.angles[i] = r.current.angles[i]! + dt * 0.14;
+    const e = r.embers[i]!;
+    e.x = origin.x + Math.cos(angle);
+    e.z = origin.z + Math.sin(angle);
+  }
+  for (const p of r.players) if (p.status !== 'living') collect(r, p);
+}
+
 export function createRound(ids: PlayerId[], seed: number): Round {
   const r: Round = {
-    players: [], phase: 'day', day: 0, time: 0, remaining: 0, closing: null, burnouts: [], seed,
+    players: [], phase: 'day', day: 0, time: 0, remaining: 0, closing: null, gathering: null, seed,
+    shelter: {}, embers: [], current: { seed: seed ^ 0x19ec2f5d, serial: 0, origins: [], angles: [] },
     wax: 0, pendingWax: 0, goal: waxGoal(ids.length), litLamps: allLamps,
     victim: null, departure: null, traces: [], shown: [], ballots: {}, outcome: null, events: [],
   };
@@ -92,7 +145,9 @@ export function createRound(ids: PlayerId[], seed: number): Round {
     id, seat, ...seatPosition(seat, ids.length), side: roles[seat]!, status: 'living',
     movingUntil: 0, crouchingUntil: 0, ackSeq: 0, residue: [], oil: LANTERN_OIL_SECONDS, lantern: false,
     working: false, errand: null, evidence: [], flickerUsed: false,
+    embers: 0, breaths: 0, scent: null,
   }));
+  for (let i = 0; i < EMBERS_AFLOAT; i++) placeEmber(r, i);
   beginDay(r);
   return r;
 }
@@ -100,6 +155,7 @@ export function createRound(ids: PlayerId[], seed: number): Round {
 function phase(r: Round, next: Round['phase']): void {
   r.phase = next;
   r.closing = null;
+  r.gathering = null;
   r.remaining = next === 'over' ? 0 : PHASE_SECONDS[next];
   r.events.push({ event: { kind: 'phase', phase: next, day: r.day } });
 }
@@ -171,6 +227,7 @@ function transition(r: Round): void {
     case 'day':
       phase(r, 'moot');
       for (const p of r.players) {
+        if (p.status !== 'living') continue;
         Object.assign(p, seatPosition(p.seat, r.players.length));
         p.movingUntil = 0;
         p.crouchingUntil = 0;
@@ -185,10 +242,15 @@ function transition(r: Round): void {
       r.litLamps = allLamps.slice();
       shuffle(r, r.litLamps);
       r.litLamps.length = NIGHT_LAMPS;
-      // Do not publish the burnout order in the order of the lamp list.
-      r.burnouts = r.litLamps.slice(0, LAMP_BURNOUT_SECONDS.length);
       r.litLamps.sort();
-      for (const p of r.players) p.flickerUsed = false;
+      r.shelter = {};
+      for (const id of r.litLamps) r.shelter[id] = LAMP_SHELTER_SECONDS;
+      for (const p of r.players) {
+        p.flickerUsed = false;
+        p.breaths = 0;
+        p.scent = null;
+      }
+      refreshScents(r);
       break;
     case 'night':
       for (const p of r.players) p.lantern = false;
@@ -226,26 +288,58 @@ const bellWindow = PHASE_SECONDS.day - GATHER_AFTER_SECONDS;
 
 function checkGathering(r: Round): void {
   if (r.remaining > bellWindow + rounding) return;
-  let majority = 0;
+  let inside = 0;
+  let living = 0;
+  let unfinished = false;
   for (const p of r.players) {
-    if (p.status === 'living') majority += placeAt(p.x, p.z) === 'moothouse' ? 1 : -1;
+    if (p.status !== 'living') continue;
+    living++;
+    if (placeAt(p.x, p.z) === 'moothouse') inside++;
+    else if (!p.errand?.done) unfinished = true;
   }
-  if (majority <= 0) r.closing = null;
+  if (r.gathering?.inside !== inside || r.gathering.living !== living) {
+    r.gathering = { inside, living };
+    r.closing = null;
+  }
+  if (inside * 2 <= living || unfinished) r.closing = null;
   else if (!r.closing && r.remaining > GATHER_BELL_SECONDS) {
     r.closing = { why: 'gathered', seconds: GATHER_BELL_SECONDS };
   }
 }
 
-function dimLamps(r: Round, previous: number): void {
-  const after = PHASE_SECONDS.night - r.remaining + rounding;
-  const before = PHASE_SECONDS.night - previous + rounding;
-  for (let i = 0; i < LAMP_BURNOUT_SECONDS.length; i++) {
-    const time = LAMP_BURNOUT_SECONDS[i]!;
-    const lamp = r.burnouts[i]!;
-    if (before < time - LAMP_WARNING_SECONDS && after >= time - LAMP_WARNING_SECONDS) {
-      r.events.push({ event: { kind: 'flicker', lamp } });
+function spendShelter(r: Round, lamp: string, seconds: number): void {
+  const before = r.shelter[lamp]!;
+  const left = before - seconds;
+  if (before > LAMP_WARNING_SECONDS + rounding && left <= LAMP_WARNING_SECONDS + rounding) {
+    r.events.push({ event: { kind: 'flicker', lamp } });
+  }
+  if (left <= rounding) {
+    delete r.shelter[lamp];
+    r.litLamps.splice(r.litLamps.indexOf(lamp), 1);
+  } else r.shelter[lamp] = left;
+}
+
+function refreshScents(r: Round): void {
+  if (r.victim) return;
+  for (const p of r.players) {
+    if (p.side !== 'hollow' || p.status !== 'living' || (p.scent && p.scent.refresh > r.time + rounding)) continue;
+    let closest: Player | null = null;
+    let nearest = Infinity;
+    for (const other of r.players) {
+      if (other.side !== 'fen' || other.status !== 'living') continue;
+      const d = distanceSq(p, other);
+      if (d < nearest) {
+        closest = other;
+        nearest = d;
+      }
     }
-    if (before < time && after >= time) r.litLamps.splice(r.litLamps.indexOf(lamp), 1);
+    if (!closest || nearest <= HUNT_SENSE_RANGE ** 2) {
+      p.scent = null;
+      continue;
+    }
+    const eighth = Math.PI / 4;
+    const heading = Math.round(Math.atan2(p.x - closest.x, p.z - closest.z) / eighth) * eighth;
+    p.scent = { heading, refresh: r.time + 12 };
   }
 }
 
@@ -255,16 +349,33 @@ export function advance(r: Round, seconds: number): void {
     const previous = r.remaining;
     if (r.phase === 'day') checkGathering(r);
     let dt = Math.min(previous, seconds, r.closing?.seconds ?? Infinity);
-    if (r.phase === 'day' && previous > bellWindow + rounding) dt = Math.min(dt, previous - bellWindow);
+    if (r.phase === 'day') {
+      if (previous > bellWindow + rounding) dt = Math.min(dt, previous - bellWindow);
+      for (const p of r.players) if (p.working && p.errand) {
+        dt = Math.min(dt, (1 - p.errand.progress) * ERRAND_SECONDS);
+      }
+    } else if (r.phase === 'night') {
+      refreshScents(r);
+      if (!r.victim) for (const p of r.players) if (p.scent) dt = Math.min(dt, p.scent.refresh - r.time);
+    }
     seconds -= dt;
     r.time += dt;
     r.remaining -= dt;
     if (r.closing) r.closing.seconds -= dt;
+    drift(r, dt);
     if (r.phase === 'day') {
-      if (previous > bellWindow + rounding) checkGathering(r);
       for (const p of r.players) advanceWork(r, p, dt);
+      checkGathering(r);
     } else if (r.phase === 'night') {
-      dimLamps(r, previous);
+      refreshScents(r);
+      for (const lamp of LAMPS) {
+        if (!r.shelter[lamp.id]) continue;
+        for (const p of r.players) {
+          if (p.status !== 'living' || distanceSq(p, lamp) > LAMP_RADIUS ** 2) continue;
+          spendShelter(r, lamp.id, dt);
+          break;
+        }
+      }
       for (const p of r.players) {
         if (!p.lantern) continue;
         p.oil -= dt;
@@ -298,7 +409,7 @@ function atStation(p: Player): boolean {
 function move(r: Round, p: Player, input: MoveInput): void {
   if (input.seq <= p.ackSeq) return;
   p.ackSeq = input.seq;
-  if (r.phase !== 'day' && r.phase !== 'night') return;
+  if (r.phase === 'moot' && p.status === 'living') return;
   p.yaw = input.yaw;
   if (!input.forward && !input.right) return;
   const wisp = p.status !== 'living';
@@ -309,7 +420,10 @@ function move(r: Round, p: Player, input: MoveInput): void {
   p.x = next.x;
   p.z = next.z;
   p.movingUntil = r.time + 0.16;
-  if (wisp) return;
+  if (wisp) {
+    collect(r, p);
+    return;
+  }
   const place = placeAt(p.x, p.z);
   // A single input packet can include leaving and immediately stepping back inside.
   if (bell && wasInside !== (place === 'moothouse')) checkGathering(r);
@@ -336,14 +450,28 @@ export function act(r: Round, p: Player, msg: Action): void {
   if (r.phase === 'over') return;
   if (msg.t === 'move') {
     for (const input of msg.inputs) move(r, p, input);
+    if (r.phase === 'night' && p.status === 'living') refreshScents(r);
     return;
   }
   if (p.status !== 'living') {
-    if (msg.t !== 'flicker' || r.phase !== 'night' || p.flickerUsed || !r.litLamps.includes(msg.lamp)) return;
+    if (r.phase !== 'night' || (msg.t !== 'flicker' && msg.t !== 'breathe')) return;
     const lamp = LAMPS.find(l => l.id === msg.lamp);
     if (!lamp || distanceSq(lamp, p) > INTERACT_REACH ** 2) return;
-    p.flickerUsed = true;
-    r.events.push({ event: { kind: 'flicker', lamp: lamp.id } });
+    const lit = r.litLamps.includes(lamp.id);
+    if (msg.t === 'flicker') {
+      if (!lit || p.flickerUsed) return;
+      p.flickerUsed = true;
+      r.events.push({ event: { kind: 'flicker', lamp: lamp.id } });
+      return;
+    }
+    if (p.breaths >= BREATHS_PER_NIGHT || p.embers < EMBER_COST || lit !== (msg.kind === 'draw')) return;
+    p.embers -= EMBER_COST;
+    p.breaths++;
+    if (lit) spendShelter(r, lamp.id, BREATH_SECONDS);
+    else {
+      r.litLamps.push(lamp.id);
+      r.shelter[lamp.id] = BREATH_SECONDS;
+    }
     return;
   }
   switch (msg.t) {

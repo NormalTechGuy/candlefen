@@ -1,15 +1,19 @@
 import type { PlaceId } from '../../../shared/protocol.ts';
 
 export type Cue = 'creak' | 'call' | 'drip' | 'ember' | 'work' | 'done' | 'pickup' | 'ignite' | 'quench'
-  | 'low' | 'pulse' | 'snuff' | 'drift' | 'bell' | 'vote' | 'banish' | 'spare' | 'dawn' | 'flicker';
-export type Bed = 'wind' | 'reeds' | 'water' | 'hiss' | 'coals';
+  | 'low' | 'pulse' | 'snuff' | 'drift' | 'bell' | 'vote' | 'banish' | 'spare' | 'dawn' | 'flicker'
+  | 'lamp-out' | 'lamp-in' | 'breath' | 'culprit' | 'gather';
+export type Bed = 'wind' | 'reeds' | 'water' | 'hiss' | 'coals' | 'flight';
 export type Instrument = 'bow' | 'reed';
 
 // Centre frequency, bandwidth (Q), modulation frequency and sweep depth.
 const textures: Record<Bed, readonly [number, number, number, number]> = {
   wind: [290, 1.45, 0.082, 130], reeds: [1950, 2.6, 0.137, 780],
   water: [135, 3.4, 0.43, 57], hiss: [3600, 1.7, 2.3, 380], coals: [490, 0.8, 0.76, 160],
+  flight: [2750, 5.2, 0.72, 530],
 };
+
+const emberPitches = [440, 493.88, 523.25, 587.33, 659.25, 698.46, 739.99, 783.99];
 
 // Heel resonance, plank mode, scrape centre, scrape length. Outdoors the
 // board has no air cavity below it; the reed mat almost swallows the heel.
@@ -138,6 +142,13 @@ export class Synth {
     if (place === 'ferry' || place === 'smokehouse') this.tone(out, toe, 410, 950, 0.018, 0.08);
   }
 
+  chime(out: AudioNode, t: number, count: number) {
+    const hz = emberPitches[(count - 1) % emberPitches.length]! * (0.995 + Math.random() * 0.01);
+    this.tone(out, t, hz, hz, 0.034, 1.44, 0.016);
+    this.tone(out, t, hz * 2.36, hz * 2.35, 0.011, 0.61, 0.009);
+    this.tone(out, t + 0.047, hz * 1.004, hz * 1.003, 0.014, 1.73, 0.052);
+  }
+
   cue(name: Cue, out: AudioNode, t = this.ctx.currentTime) {
     switch (name) {
       case 'creak': {
@@ -191,6 +202,33 @@ export class Synth {
         if (name === 'flicker') this.air(out, t + 0.28, 2100, 1.6, 0.34, 0.27);
         break;
       }
+      case 'lamp-out':
+        this.air(out, t, 1580, 1.5, 0.124, 0.81, 0.135);
+        this.air(out, t + 0.11, 550, 2.2, 0.176, 0.92, 0.14);
+        this.tone(out, t + 0.08, 246, 113, 0.012, 0.72, 0.088);
+        break;
+      case 'lamp-in':
+        this.air(out, t, 2800, 1.2, 0.092, 0.11, 0.008);
+        this.air(out, t + 0.054, 920, 1.1, 0.189, 0.52, 0.071);
+        this.tone(out, t + 0.047, 132, 217, 0.018, 0.35, 0.028);
+        break;
+      case 'breath':
+        this.air(out, t, 280, 1.85, 0.37, 1.54, 0.34);
+        this.air(out, t + 0.19, 674, 2.1, 0.19, 1.35, 0.27);
+        this.tone(out, t, 97, 76, 0.029, 1.55, 0.37, 'reed');
+        break;
+      case 'culprit':
+        this.air(out, t, 412, 1.2, 0.235, 0.78, 0.13);
+        this.air(out, t + 0.041, 894, 2.7, 0.156, 0.61, 0.156);
+        this.tone(out, t + 0.55, 472, 1205, 0.035, 0.168, 0.007);
+        this.tone(out, t + 0.573, 837, 1083, 0.014, 0.21);
+        break;
+      case 'gather':
+        this.tone(out, t, 294.5, 293.6, 0.06, 3.3, 0.014);
+        this.tone(out, t, 414, 413, 0.023, 2.52, 0.012);
+        this.tone(out, t, 616, 615, 0.016, 1.92, 0.01);
+        this.air(out, t, 890, 1.1, 0.113, 0.14);
+        break;
       case 'low':
         for (let i = 0; i < 3; i++) {
           this.air(out, t, 2360 - i * 450, 1.1, 0.33, 0.18);

@@ -10,11 +10,10 @@ type Line = { speaker: string; channel: string; text: string };
 type Entry = Line | { divider: string };
 
 export class ChatHistory {
-  private round = 0;
   readonly entries: Entry[] = [];
 
-  startRound() {
-    this.append({ divider: `Round ${++this.round}` });
+  startRound(round: number) {
+    this.append({ divider: `Round ${round}` });
   }
 
   append(line: Entry) {
@@ -71,8 +70,8 @@ export function chat(game: Game, open: () => void, close: () => void) {
   let active = false;
   return {
     box, entry,
-    startRound() {
-      history.startRound();
+    startRound(round: number) {
+      history.startRound(round);
       preview.replaceChildren();
       log.replaceChildren();
       clear();

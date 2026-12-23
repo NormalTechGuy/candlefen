@@ -1,6 +1,6 @@
-import { Vector3 } from 'three';
+import { MathUtils, Vector3 } from 'three';
 import { INTERACT_REACH } from '../../../shared/constants.ts';
-import { PLACES, seatPosition } from '../../../shared/layout.ts';
+import { PLACES, seatPosition, STATION_TABLES } from '../../../shared/layout.ts';
 import type { PlayerView, View } from '../../../shared/protocol.ts';
 import { makeFolk } from './folk.ts';
 
@@ -10,7 +10,7 @@ const aim = new Vector3();
 const shortTurn = (delta: number) => Math.atan2(Math.sin(delta), Math.cos(delta));
 
 export function puppet(seat: number) {
-  const { root, hips, body, limbs, hood, height, material, lamp, silhouette, lanternCount, spill } = makeFolk(seat);
+  const { root, hips, body, limbs, hood, height, material, lamp, wick, silhouette, lanternCount, spill } = makeFolk(seat);
   const holder = limbs[0]!;
   let skipped = 0;
   let posed = false;
@@ -24,6 +24,9 @@ export function puppet(seat: number) {
   let turn = 0;
   let ballotYaw: number | null = null;
   let stationYaw: number | null = null;
+  let standingWork = 0;
+  let inHand = 0;
+  const workStep = new Vector3();
   let pointing = 0;
   let moving = false;
 
@@ -34,12 +37,12 @@ export function puppet(seat: number) {
       return;
     }
     const last = samples.at(-1);
-    if (!last || last.at < at - 500 || view.phase !== phase || p.status !== status ||
+    if (!last || last.at < at - 500 || (view.phase !== phase && p.status === 'living') || p.status !== status ||
         Math.hypot(pos.x - last.pos.x, pos.z - last.pos.z) > 3) {
       samples.length = 0;
       root.position.set(pos.x, 0, pos.z);
       root.rotation.y = yaw = pos.yaw;
-      speed = pointing = 0;
+      speed = pointing = effort = inHand = 0;
       posed = false;
     }
     phase = view.phase;
@@ -47,15 +50,22 @@ export function puppet(seat: number) {
     samples.push({ at, pos });
     if (samples.length > 6) samples.shift();
     stationYaw = null;
+    workStep.set(0, 0, 0);
     if (p.working) {
-      for (const { station } of PLACES) {
-        if (!station) continue;
-        const dx = pos.x - station.x;
-        const dz = pos.z - station.z;
-        if (Math.hypot(dx, dz) <= INTERACT_REACH) {
-          stationYaw = Math.atan2(dx, dz);
-          break;
-        }
+      for (const place of PLACES) {
+        const { station } = place;
+        if (!station || Math.hypot(pos.x - station.x, pos.z - station.z) > INTERACT_REACH) continue;
+        const table = STATION_TABLES.find(item => item.place === place.id)!;
+        const dx = MathUtils.clamp(pos.x, table.x0, table.x1) - pos.x;
+        const dz = MathUtils.clamp(pos.z, table.z0, table.z1) - pos.z;
+        const distance = Math.hypot(dx, dz);
+        stationYaw = Math.atan2(pos.x - station.x, pos.z - (table.z0 + table.z1) / 2);
+        standingWork = MathUtils.smoothstep(distance, 0.81, 1.12);
+        // The common separation solver checks this step against walls and
+        // the bench, and caps the total visual offset, including neighbours.
+        const step = MathUtils.clamp(distance - 0.42, 0, 0.32) * (1 - standingWork);
+        workStep.set(dx, 0, dz).setLength(step);
+        break;
       }
     }
     ballotYaw = null;
@@ -99,6 +109,8 @@ export function puppet(seat: number) {
     root.rotation.y += turn * blend;
     speed += (Number(moving && !seated) - speed) * blend;
     effort += (Number(p.working && !seated) - effort) * blend;
+    inHand += (standingWork * Number(p.working && !seated) - inHand) * blend;
+    const bench = effort - inHand;
     pointing += (Number(ballotYaw !== null) - pointing) * blend;
     pace += dt * speed * 10.2;
     const step = Math.sin(pace) * speed;
@@ -107,8 +119,8 @@ export function puppet(seat: number) {
     // Lower the hip as the support leg reaches forward; the sole stays on the boards.
     hips.position.y = seated ? 0.515 : height * (0.419 + 0.4 * Math.cos(step * 0.52));
     body.position.y = breath * 0.006;
-    body.rotation.set(-0.06 * speed - effort * (0.24 + 0.055 * hammer), step * 0.076,
-      0.012 * breath + step * 0.036);
+    body.rotation.set(-0.06 * speed - bench * (0.29 + 0.085 * hammer) - inHand * 0.09,
+      step * 0.076 + inHand * 0.16 * hammer, 0.012 * breath + step * 0.036 + 0.064 * hammer * effort);
     hood.rotation.set(0.023 * breath - effort * 0.19, Math.max(-0.59, Math.min(0.59, turn)) + Math.sin(time * 0.87 + seat) * 0.08,
       0.024 * Math.sin(time * 1.4 + seat));
     const angle = shortTurn((ballotYaw ?? yaw) - root.rotation.y);
@@ -120,9 +132,21 @@ export function puppet(seat: number) {
       knee.rotation.x = seated ? -1.6 : -hip.rotation.x;
       knee.scale.y = seated ? 1.22 / height : 1 - 0.12 * lift;
       const holding = p.lantern && sign === -1;
-      shoulder.rotation.set(seated ? 0.33 : holding ? 0.32 : effort * (0.85 + sign * hammer * 0.21) - stride * 0.38,
-        seated ? sign * 0.43 : 0, sign * (holding ? 0.33 : 0.145 + breath * 0.02));
-      elbow.rotation.x = seated ? 0.95 : holding ? 0.96 : 0.23 + effort * (0.55 + sign * hammer * 0.18);
+      // Push down in alternating strokes at a bench. Further away, bring
+      // the fists up to chest height and twist the work between the hands.
+      const stroke = sign * hammer;
+      shoulder.rotation.set(seated ? 0.33 : holding ? 0.32 :
+        bench * (0.94 + stroke * 0.26) + inHand * (1.05 + stroke * 0.28) - stride * 0.38,
+        seated ? sign * 0.43 : sign * (0.14 * bench + 0.63 * inHand),
+        sign * (holding ? 0.33 : 0.145 + breath * 0.02 + inHand * (0.18 + 0.13 * hammer)));
+      elbow.rotation.x = seated ? 0.95 : holding ? 0.96 :
+        0.23 + bench * (0.53 + stroke * 0.19) + inHand * (1.24 - stroke * 0.42);
+      elbow.rotation.y = sign * inHand * 0.4;
+      if (inHand > 0.01) {
+        const fist = sign < 0 ? wick.position : aim;
+        fist.set(0, -0.296, -0.016).applyQuaternion(elbow.quaternion).add(elbow.position)
+          .applyQuaternion(shoulder.quaternion).add(shoulder.position);
+      }
       const gesture = pointing > 0.005 && sign === (angle > 0 ? -1 : 1);
       index.scale.setScalar(gesture && pointing > 0.5 ? 1 : 0);
       if (gesture) {
@@ -131,6 +155,11 @@ export function puppet(seat: number) {
         elbow.rotation.x *= 1 - pointing;
       }
     }
+    if (inHand > 0.01) {
+      aim.sub(wick.position);
+      wick.scale.set(inHand, aim.length() * inHand, inHand);
+      wick.quaternion.setFromUnitVectors(down, aim.normalize());
+    } else wick.scale.setScalar(0);
     lamp.visible = lit;
     if (lit) {
       // Hang from the fist, counter-rotating the shoulder and elbow.
@@ -142,5 +171,5 @@ export function puppet(seat: number) {
     hips.updateMatrixWorld();
   }
   const targetRotation = root.quaternion.clone();
-  return { root, record, sample, animate, material, lamp, height, spill };
+  return { root, record, sample, animate, material, lamp, height, spill, workStep };
 }

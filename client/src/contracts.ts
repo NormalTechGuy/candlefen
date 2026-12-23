@@ -25,7 +25,8 @@ export type Focus =
   /** A spot someone else has already searched. Nothing to press; the interface explains it. */
   | { kind: 'searched'; id: string }
   | { kind: 'snuff'; target: string }
-  | { kind: 'lamp'; id: string }
+  /** Wisps: interact flickers it, the lantern key breathes on it (draws if lit, kindles if dark). */
+  | { kind: 'lamp'; id: string; lit: boolean }
   | null;
 
 export type Unsubscribe = () => void;

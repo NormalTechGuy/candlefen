@@ -42,6 +42,14 @@ export const PLACES: readonly Place[] = [
   { id: 'ferry', name: 'Ferry Landing', floor: rect(-6, 34, 6, 42), doors: null, residue: 'river-silt', station: { x: 4, z: 40 } },
 ];
 
+/** The interaction point is just in front of each workbench, on its open side. */
+export const STATION_TABLES: readonly (Rect & { place: PlaceId })[] = PLACES.flatMap(({ id, station, floor }) => {
+  if (!station) return [];
+  const away = station.z > (floor.z0 + floor.z1) / 2 ? 1 : -1;
+  const centre = station.z + away * 0.84;
+  return [{ place: id, x0: station.x - 1.33, x1: station.x + 1.33, z0: centre - 0.447, z1: centre + 0.447 }];
+});
+
 export const BOARDWALKS: readonly Rect[] = [
   rect(-12, -12, 12, 12),
   rect(-25.5, -21.5, -7, -18.5),
@@ -134,6 +142,7 @@ function register(box: Rect, radius: number): void {
   }
 }
 for (const wall of WALLS) register(wall, 0);
+for (const table of STATION_TABLES) register(table, 0);
 for (const { x, z } of LAMPS) register(rect(x, z, x, z), LAMP_POST_RADIUS);
 register(rect(0, 0, 0, 0), GREAT_CANDLE_RADIUS);
 

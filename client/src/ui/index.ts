@@ -6,7 +6,7 @@ import { chat } from './chat.ts';
 import { button, el, status } from './dom.ts';
 import { hud, roleCard } from './hud.ts';
 import { moot } from './moot.ts';
-import { keyName, lessonFor, lessonText, places, sideName } from './rules.ts';
+import { keyName, lessonFor, lessonText, places, sideName, wispGoal } from './rules.ts';
 import type { Lesson } from './rules.ts';
 import { microphone, preferences } from './settings.ts';
 import type { Preferences } from './settings.ts';
@@ -63,7 +63,9 @@ export const createUi: CreateUi = (game, root) => {
   let teaching = true;
   try {
     teaching = !localStorage.getItem(lessonStorage);
-    if (localStorage.getItem(safetyStorage)) seen.add('night');
+    const safety = localStorage.getItem(safetyStorage);
+    if (safety) seen.add('night');
+    if (safety === 'shelter') seen.add('shelter');
   } catch { /* Private play without storage. */ }
   const history: string[] = [];
   let toastTimer = 0, guideTimer = 0, roleTimer = 0, noteTimer = 0, captionTimer = 0, frame = 0;
@@ -110,11 +112,12 @@ export const createUi: CreateUi = (game, root) => {
         const banished = players?.find(p => p.id === message.banished);
         const line = banished && message.side ? `${banished.name} was banished · ${sideName[message.side]}.` : 'No one was banished.';
         history.push(`Moot ${view?.day} · ${line}`);
-        announce(message.banished === view?.self.id ? 'You are a wisp' : 'The verdict', line);
+        if (message.banished === view?.self.id && message.side) announce('Banished', `You are a wisp. ${wispGoal(message.side)}`);
+        else announce('The verdict', line);
         break;
       }
       case 'snuffed-you':
-        announce('Your light went out', 'You are a wisp. Only other wisps can hear you.', 5800);
+        announce('Your light went out', `You are a wisp. ${wispGoal('fen')}`, 5800);
         caption('Your wick hisses out.');
         break;
       case 'you-snuffed':
@@ -154,8 +157,9 @@ export const createUi: CreateUi = (game, root) => {
     } else if (!teaching) return;
     const next = lessonFor(seen, view.phase, wisp, game.focus, vote, view.self.evidence.length > 0);
     if (!next) return;
-    if (next === 'night') {
-      try { localStorage.setItem(safetyStorage, '1'); } catch { /* The session still tracks seen lessons. */ }
+    if (next === 'shelter' && guideId === 'night') return;
+    if (next === 'night' || next === 'shelter') {
+      try { localStorage.setItem(safetyStorage, next); } catch { /* The session still tracks seen lessons. */ }
     }
     if (guideId && (next === 'walk' || guideId === 'show' && next === 'vote' && view.self.evidence.length > 0)) return;
     dismiss();
@@ -226,7 +230,7 @@ export const createUi: CreateUi = (game, root) => {
     if (!vote) return resume();
     dialog = null;
     ballot.update(view);
-    ballot.lookButton.textContent = `${keyName(game.settings.keys.interact)} · Look around`;
+    ballot.lookButton.textContent = `${keyName(game.settings.keys.interact)} · ${view.self.status === 'living' ? 'Look around' : 'Return to flying'}`;
     render();
     const first = ballot.panel.querySelector<HTMLButtonElement>('button:not([aria-disabled="true"])');
     first?.focus({ preventScroll: true });
@@ -282,7 +286,8 @@ export const createUi: CreateUi = (game, root) => {
       const name = next.players.find(p => p.id === next.host)?.name;
       toast(next.host === next.self.id ? 'You are now the host.' : `${name ?? 'Another player'} is now the host.`);
     }
-    const transition = previous?.phase !== next.phase;
+    const newRound = previous?.round !== next.round;
+    const transition = newRound || previous?.phase !== next.phase;
     if (transition) {
       dismiss();
       vote = false;
@@ -290,7 +295,7 @@ export const createUi: CreateUi = (game, root) => {
       clearTimeout(roleTimer);
       book = undefined;
       stage.replaceChildren();
-      if (!active() || !previous || previous.phase === 'lobby') {
+      if (!active() || newRound || !previous || previous.phase === 'lobby') {
         settings = undefined;
         dialog = null;
         veil.replaceChildren();
@@ -306,8 +311,9 @@ export const createUi: CreateUi = (game, root) => {
         teaching = false;
         try { localStorage.setItem(lessonStorage, '1'); } catch { /* Session memory still suppresses lessons. */ }
         book = ending(game, next, history);
-      } else if (!previous || previous.phase === 'lobby') {
-        conversation.startRound();
+      } else if (newRound || !previous || previous.phase === 'lobby') {
+        history.length = 0;
+        conversation.startRound(next.round);
         open('enter');
         if (next.self.side && next.self.status === 'living') {
           role.replaceChildren(roleCard(next, game.settings.keys.role));

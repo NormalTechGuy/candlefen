@@ -1,4 +1,4 @@
-import { LANTERN_OIL_SECONDS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
+import { LANTERN_OIL_SECONDS, RUN_SPEED, VOICE_RANGE, WALK_SPEED } from '../../../shared/constants.ts';
 import { LAMPS, PLACES, placeAt, wallBetween } from '../../../shared/layout.ts';
 import type { GameEvent, View } from '../../../shared/protocol.ts';
 import { Score } from './score.ts';
@@ -23,6 +23,7 @@ export class Village {
   private motion = new Map<string, Motion>();
   private lamps = new Map<string, () => void>();
   private fire?: () => void;
+  private flight?: () => void;
   private nextCall = 0;
   private nextCreak = 0;
   private nextEmber = 0;
@@ -64,6 +65,7 @@ export class Village {
       case 'dawn': this.synth.cue('dawn', this.out); break;
       case 'verdict': this.synth.cue(event.banished ? 'banish' : 'spare', this.out); break;
       case 'snuffed-you': this.synth.cue('snuff', this.out); break;
+      case 'you-snuffed': this.synth.cue('culprit', this.out); break;
       case 'errand-done': this.synth.cue('done', this.out); break;
       case 'flicker': {
         const lamp = LAMPS.find(l => l.id === event.lamp);
@@ -90,8 +92,24 @@ export class Village {
       this.low = false;
     }
     const walking = phase === 'day' || phase === 'night';
-    this.environment(v, t, walking);
+    this.environment(v, prev, t, walking);
+    const wisp = self.status !== 'living' && (walking || phase === 'moot');
+    const flying = wisp && v.players.some(p => p.id === self.id && p.pos?.moving);
+    if (flying) this.flight ??= this.synth.bed('flight', this.out, 0.067);
+    else if (this.flight) {
+      this.flight();
+      this.flight = undefined;
+    }
     if (!prev || prev.phase !== phase) return;
+    if (phase === 'day' && v.closing?.why === 'gathered' && !prev.closing) this.synth.cue('gather', this.out);
+    if (wisp) {
+      let at = t;
+      for (let count = prev.self.embers + 1; count <= self.embers; count++) {
+        this.synth.chime(this.out, at, count);
+        at += 0.11;
+      }
+      if (phase === 'night' && self.breathsLeft < prev.self.breathsLeft) this.synth.cue('breath', this.out);
+    }
     if (self.evidence.length > prev.self.evidence.length) this.synth.cue('pickup', this.out);
     let burning = false;
     for (let i = 0; i < v.players.length; i++) {
@@ -102,7 +120,9 @@ export class Village {
       if (phase === 'moot' && v.ballots[id] && v.ballots[id] !== prev.ballots[id]) {
         this.synth.cue('vote', p ? this.spot(p, 0.9, 18, local) : this.out);
       }
-      if (!walking) continue;
+      // Only the living are seated at the moot. The local wisp has its own
+      // flight bed; positional drift belongs exclusively to other wisps.
+      if (player.status === 'living' ? !walking : !wisp || local) continue;
       if (local) burning = player.lantern;
       if (!p || !near(p, self, 19)) {
         this.motion.delete(id);
@@ -122,8 +142,8 @@ export class Village {
       const moved = Math.hypot(p.x - from.x, p.z - from.z);
       const travelling = dt > 0 && dt < 0.4 && moved > 0.002 && moved < 2.5;
       if (player.status !== 'living') {
-        if (travelling && t >= actor.nextDrift) {
-          this.synth.cue('drift', this.spot(p, 1.9, 12, local));
+        if (travelling && t >= actor.nextDrift && near(p, self, 12)) {
+          this.synth.cue('drift', this.spot(p, 1.9, 12));
           actor.nextDrift = t + 1.65;
         }
         continue;
@@ -157,12 +177,19 @@ export class Village {
     }
   }
 
-  private environment(v: View, t: number, walking: boolean) {
+  private environment(v: View, prev: View | undefined, t: number, walking: boolean) {
     const { self, phase } = v;
     this.score.update(t);
     for (const lamp of LAMPS) {
       const stop = this.lamps.get(lamp.id);
-      const audible = walking && v.litLamps.includes(lamp.id) && near(self, lamp, 7);
+      const lit = v.litLamps.includes(lamp.id);
+      // A spent wick and a drawn wick must sound identical. Dusk changes
+      // the whole lamp set, so compare only consecutive night snapshots.
+      if (phase === 'night' && prev?.phase === 'night' && near(self, lamp, VOICE_RANGE)
+        && lit !== prev.litLamps.includes(lamp.id)) {
+        this.synth.cue(lit ? 'lamp-in' : 'lamp-out', this.spot(lamp, 1.8, VOICE_RANGE));
+      }
+      const audible = walking && lit && near(self, lamp, 7);
       if (!stop && audible) this.lamps.set(lamp.id, this.synth.bed('hiss', this.spot(lamp, 1.8, 7), 0.044));
       if (stop && !audible) {
         stop();
@@ -201,5 +228,6 @@ export class Village {
     this.score.stop();
     for (const stop of this.lamps.values()) stop();
     this.fire?.();
+    this.flight?.();
   }
 }

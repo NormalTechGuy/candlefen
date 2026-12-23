@@ -10,7 +10,7 @@ export function chooseFocus(view: View, eye: Eye, yaw: number, pitch: number): F
   const { self, phase } = view;
   if (phase !== 'day' && phase !== 'night') return null;
   const living = self.status === 'living';
-  if (!living && (phase !== 'night' || self.flickerUsed)) return null;
+  if (!living && phase !== 'night') return null;
   const fx = -Math.sin(yaw);
   const fz = -Math.cos(yaw);
   let best = Infinity;
@@ -32,7 +32,7 @@ export function chooseFocus(view: View, eye: Eye, yaw: number, pitch: number): F
   }
   if (!living) {
     for (const lamp of LAMPS) {
-      if (view.litLamps.includes(lamp.id) && aim(lamp.x, lamp.z, 0.5, 2.5, 0.3)) focus = { kind: 'lamp', id: lamp.id };
+      if (aim(lamp.x, lamp.z, 0.5, 2.5, 0.3)) focus = { kind: 'lamp', id: lamp.id, lit: view.litLamps.includes(lamp.id) };
     }
     return focus;
   }

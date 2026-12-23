@@ -18,14 +18,14 @@ export const INTERACT_REACH = 2;
 export const SNUFF_REACH = 1.6;
 export const LAMP_RADIUS = 4.5;
 /** A carried lantern protects its holder only. */
-export const LANTERN_OIL_SECONDS = 40;
+export const LANTERN_OIL_SECONDS = 30;
 /** Living players receive positions only for people inside this range. */
 export const SIGHT_RANGE = 30;
 export const VOICE_RANGE = 16;
 
-/** Lamps lit at dusk. One of them burns out at each of these seconds into the night. */
+/** Lamps lit at dusk. Each burns down only while a living person shelters in its light. */
 export const NIGHT_LAMPS = 5;
-export const LAMP_BURNOUT_SECONDS = [20, 35, 50] as const;
+export const LAMP_SHELTER_SECONDS = 18;
 /** A lamp gutters for this long before it burns out. */
 export const LAMP_WARNING_SECONDS = 4;
 /** A Hollow senses the nearest living Fenfolk inside this range at night. */
@@ -35,7 +35,15 @@ export const HUNT_SENSE_RANGE = 6;
 export const MOOT_SETTLE_SECONDS = 10;
 /** After this much of the day, most of the living gathering in the moothouse rings the bell. */
 export const GATHER_AFTER_SECONDS = 45;
-export const GATHER_BELL_SECONDS = 10;
+export const GATHER_BELL_SECONDS = 15;
+
+/** Wisps gather embers over the fen in every phase and spend them on lamps at night. */
+export const EMBERS_AFLOAT = 8;
+export const EMBER_REACH = 1.5;
+export const EMBER_COST = 4;
+export const BREATHS_PER_NIGHT = 2;
+/** Shelter time one breath gives to a dark lamp or takes from a lit one. */
+export const BREATH_SECONDS = 8;
 
 export const ERRAND_SECONDS = 8;
 export const RESIDUE_CARRIED = 2;

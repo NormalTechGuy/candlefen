@@ -30,6 +30,8 @@ export type ClientMsg =
   | { t: 'show-evidence'; id: string }
   | { t: 'snuff'; target: PlayerId }
   | { t: 'flicker'; lamp: string }
+  /** Wisps only: kindle a dark lamp or draw from a lit one. */
+  | { t: 'breathe'; lamp: string; kind: 'kindle' | 'draw' }
   | { t: 'vote'; ballot: Ballot }
   | { t: 'chat'; text: string }
   | { t: 'rtc'; to: PlayerId; data: unknown }
@@ -47,6 +49,8 @@ export interface PlayerView {
   pos: { x: number; z: number; yaw: number; moving: boolean } | null;
   lantern: boolean;
   working: boolean;
+  /** Embers this wisp holds. Present only on wisps, and only when the viewer is a wisp too. */
+  embers?: number;
   /** Present only once revealed to this viewer: banished, a fellow Hollow, or the round is over. */
   side?: Side;
 }
@@ -88,9 +92,16 @@ export interface SelfView {
    * Hollow at night only: the nearest living Fenfolk within HUNT_SENSE_RANGE and what stands in the way.
    * Null once the night's snuffing is spent. The interface must not name someone standing in the dark.
    */
-  hunt: { target: PlayerId; state: 'ready' | 'far' | 'lantern' | 'lamp' } | null;
+  hunt:
+    | { target: PlayerId; state: 'ready' | 'far' | 'lantern' | 'lamp' }
+    /** Nobody is in range: a rough, occasional direction to the nearest Fenfolk, never who or how far. */
+    | { state: 'distant'; heading: number }
+    | null;
   snuffUsed: boolean;
   flickerUsed: boolean;
+  /** Wisps only; zero for the living. */
+  embers: number;
+  breathsLeft: number;
 }
 
 export interface View {
@@ -103,6 +114,12 @@ export interface View {
   closing: { why: 'settled' | 'gathered'; seconds: number } | null;
   /** By day, how many people have worked today at the place the viewer stands in. Hollow errands count too. */
   notches: { place: PlaceId; count: number } | null;
+  /** By day once the bell can ring: how many of the living are in the moothouse. */
+  gathering: { inside: number; living: number } | null;
+  /** Embers over the fen. Always empty for the living until the round is over. */
+  embers: { id: string; x: number; z: number }[];
+  /** Counts rounds in this room from 1, so a reload keeps the same number. */
+  round: number;
   day: number;
   seats: number;
   host: PlayerId;

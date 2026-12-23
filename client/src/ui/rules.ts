@@ -1,4 +1,5 @@
-import { PLACES } from '../../../shared/layout.ts';
+import { EMBER_COST } from '../../../shared/constants.ts';
+import { PLACES, placeAt } from '../../../shared/layout.ts';
 import type { Ballot, Evidence, PlaceId, PlayerView, SelfView, Side, View } from '../../../shared/protocol.ts';
 import { protectedByLamp } from '../../../shared/rules.ts';
 import type { Point } from '../../../shared/rules.ts';
@@ -30,13 +31,15 @@ export function dawnHint(place: PlaceId | null, state: SearchState, point: Point
   if (!place) return '';
   const { name, floor } = places.get(place)!;
   if (state === 'searched') return `Searched · ${name}`;
-  if (state === 'kept') return `Trace kept · ${name}`;
+  if (state === 'kept') return 'Trace kept';
+  const edgeX = Math.max(floor.x0 - point.x, 0, point.x - floor.x1);
+  const edgeZ = Math.max(floor.z0 - point.z, 0, point.z - floor.z1);
+  if (edgeX * edgeX + edgeZ * edgeZ <= 8 ** 2) return 'Search here';
   // Always aim at the centre of the named building, never the trace or its nearest edge.
   const dx = (floor.x0 + floor.x1) / 2 - point.x;
   const dz = (floor.z0 + floor.z1) / 2 - point.z;
   const distance = Math.round(Math.hypot(dx, dz));
-  const direction = distance ? ` · ${distance} m ${bearing(Math.atan2(-dx, -dz))}` : '';
-  return `Search near the ${name}${direction}`;
+  return `Search near the ${name} · ${distance} m ${bearing(Math.atan2(-dx, -dz))}`;
 }
 
 export function safety(lit: readonly string[], self: Pick<SelfView, 'x' | 'z' | 'oil'>, lantern: boolean) {
@@ -48,12 +51,40 @@ export function safety(lit: readonly string[], self: Pick<SelfView, 'x' | 'z' | 
 export function huntText(hunt: SelfView['hunt'], spent: boolean) {
   if (spent) return 'The Hush is fed tonight. Be seen somewhere else.';
   switch (hunt?.state) {
+    case 'distant': return `Footsteps, ${bearing(hunt.heading)}.`;
     case 'far': return 'Someone is near. Get closer.';
     case 'lamp': return 'They stand in lamplight.';
     case 'lantern': return 'Their lantern protects them. Wait for it to fail.';
     case 'ready': return 'Snuff';
     default: return 'Listen for someone alone in the dark.';
   }
+}
+
+export function bellText(closing: View['closing'], gathering: View['gathering'], self: Pick<SelfView, 'x' | 'z' | 'errand'>) {
+  if (closing) {
+    const seconds = Math.ceil(closing.seconds);
+    return closing.why === 'settled' ? `Votes settled · ${seconds} s` : `The bell rings in ${seconds} s`;
+  }
+  if (!gathering || !self.errand || self.errand.done) return '';
+  return placeAt(self.x, self.z) === 'moothouse'
+    ? 'Leave to work and the bell will wait'
+    : 'The bell waits for your errand';
+}
+
+export function wispGoal(side: Side) {
+  return side === 'fen' ? 'Fenfolk wisps keep lamps alive.' : 'Hollow wisps put lamps out.';
+}
+
+export function lampActions(phase: View['phase'], lit: boolean, self: Pick<SelfView, 'flickerUsed' | 'embers' | 'breathsLeft'>) {
+  const flicker = phase !== 'night' ? 'Night only' : self.flickerUsed ? 'Used tonight' : !lit ? 'Lamp is dark' : '';
+  const need = EMBER_COST - self.embers;
+  const breath = phase !== 'night' ? 'Night only' : self.breathsLeft === 0 ? 'No breaths left' :
+    need > 0 ? `Need ${need} more ember${need === 1 ? '' : 's'}` : '';
+  return { flicker, action: lit ? 'Draw' : 'Kindle', breath };
+}
+
+export function pickupText(id: string, evidence: readonly Evidence[]) {
+  return evidence.some(e => e.id === id) ? 'Trace kept' : 'Someone has already searched here';
 }
 
 export function evidenceText(e: Evidence) {
@@ -84,7 +115,7 @@ export function rebind(keys: Settings['keys'], action: Action, code: string) {
   return { ...keys, [action]: code };
 }
 
-export type Lesson = 'walk' | 'errand' | 'trace' | 'moot' | 'show' | 'vote' | 'night' | 'wisp';
+export type Lesson = 'walk' | 'errand' | 'trace' | 'moot' | 'show' | 'vote' | 'night' | 'shelter' | 'wisp';
 
 // Specific opportunities take precedence over general advice, even on the first frame.
 export function lessonFor(seen: ReadonlySet<Lesson>, phase: View['phase'], wisp: boolean,
@@ -96,7 +127,10 @@ export function lessonFor(seen: ReadonlySet<Lesson>, phase: View['phase'], wisp:
     return seen.has('vote') ? null : 'vote';
   }
   if (focus?.kind === 'trace' && !seen.has('trace')) return 'trace';
-  if (phase === 'night') return seen.has('night') ? null : 'night';
+  if (phase === 'night') {
+    if (!seen.has('night')) return 'night';
+    return seen.has('shelter') ? null : 'shelter';
+  }
   if (focus?.kind === 'errand' && !seen.has('errand')) return 'errand';
   if (phase === 'day' && !seen.has('walk')) return 'walk';
   return null;
@@ -111,6 +145,7 @@ export function lessonText(lesson: Lesson, keys: Settings['keys']) {
     case 'show': return 'Only you can see your traces. Show one to let everyone read it.';
     case 'vote': return 'Set your candle by a name. You can move it until the bell.';
     case 'night': return `Only ringed lamps and your lantern (${keyName(keys.lantern)}) protect you. Candles and other lanterns don’t.`;
-    case 'wisp': return `Fly through walls. Use ${keyName(keys.interact)} at a lamp to make it flicker once a night.`;
+    case 'shelter': return 'A lamp burns down while anyone shelters under it. Keep moving.';
+    case 'wisp': return `Fly in every phase. Gather ${EMBER_COST} embers for one breath.`;
   }
 }

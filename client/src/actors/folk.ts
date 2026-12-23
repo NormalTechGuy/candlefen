@@ -293,10 +293,16 @@ export function makeFolk(seat: number) {
     const index = rig.attach(finger, elbow);
     return { sign, shoulder, elbow, hip, knee, index };
   });
+  // One bundled length of wick: the same portable work at every station.
+  const tow = new Carving();
+  tow.shell(0xe9c37a, [[-1.18, 0.048, 0.056], [-0.92, 0.026, 0.032],
+    [-0.5, 0.048, 0.041], [-0.08, 0.03, 0.03], [0.16, 0.057, 0.039]], 6);
+  tow.shell(rush, [[-0.56, 0.05, 0.043], [-0.45, 0.05, 0.043]], 6);
+  const wick = rig.attach(tow, body);
   const metal = lanternFrame();
   metal.shell(0xffffee, [[0.14, 0.019, 0.019], [0.173, 0.035, 0.035], [0.25, 0.003, 0.003]], 7);
   metal.shell(0xb06528, [[0.03, 0.077, 0.077], [0.095, 0.077, 0.077]], 8);
   const lamp = rig.attach(metal, limbs[0]!.elbow);
   const { mesh: root, material, spill, silhouette, lanternCount } = rig.finish(lamp);
-  return { root, material, spill, silhouette, lanternCount, lamp, hips, body, hood, limbs, height: heights[seat]! };
+  return { root, material, spill, silhouette, lanternCount, lamp, hips, body, hood, limbs, wick, height: heights[seat]! };
 }

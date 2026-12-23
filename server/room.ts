@@ -60,6 +60,7 @@ class Room implements BotTable {
   host = '';
   roster: Member[] = [];
   round: Round | null = null;
+  roundNumber = 0;
   bots: (Bot | null)[] = [];
   emptySince = Infinity;
   private serial = 0;
@@ -150,6 +151,7 @@ class Room implements BotTable {
       const name = available.splice(randomInt(available.length), 1)[0]!;
       this.add(name, now, true);
     }
+    this.roundNumber++;
     this.round = createRound(this.roster.map(m => m.id), entropy());
     for (const p of this.round.players) {
       const m = this.roster[p.seat]!;
@@ -160,7 +162,7 @@ class Room implements BotTable {
 
   private move(member: Member, i: number, inputs: MoveInput[], now: number): void {
     const p = this.round?.players[i];
-    if (!p || this.round?.phase === 'moot' || this.round?.phase === 'over') {
+    if (!p || (this.round?.phase === 'moot' && p.status === 'living') || this.round?.phase === 'over') {
       for (const input of inputs) member.ackSeq = Math.max(member.ackSeq, input.seq, p?.ackSeq ?? 0);
       if (p) p.ackSeq = member.ackSeq;
       return;

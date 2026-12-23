@@ -6,13 +6,13 @@ import {
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { LAMP_RADIUS, LAMP_WARNING_SECONDS, MIN_SEATS } from '../../../shared/constants.ts';
-import { LAMPS, PLACES, seatPosition, WALLS } from '../../../shared/layout.ts';
+import { LAMPS, PLACES, seatPosition, STATION_TABLES, WALLS } from '../../../shared/layout.ts';
 import type { Phase, View } from '../../../shared/protocol.ts';
 import type { CreateWorld, Settings } from '../contracts.ts';
 import { Carving, dice, sin, Skin, surfaces } from './carve.ts';
 import { fen } from './fen.ts';
 import { Finish } from './finish.ts';
-import { chairs, furnish, greatCandle, tally, track } from './furnish.ts';
+import { benches, chairs, furnish, greatCandle, tally, track } from './furnish.ts';
 import type { Glow } from './furnish.ts';
 import { boardwalks, house } from './village.ts';
 
@@ -39,10 +39,8 @@ function floorLight(texture:CanvasTexture,seats:number) {
   }
   pool(0,0,2.44,2.44,'#000000ec');
   for(const l of LAMPS) pool(l.x,l.z,.59,.59,'#000000bf');
-  for(const p of PLACES) {
-    if(!p.station) continue;
-    const {x,z}=p.station;
-    pool(x,z+Math.sign(z)*.8,2.23,1.17,'#000000ed');
+  for(const table of STATION_TABLES) {
+    pool((table.x0+table.x1)/2,(table.z0+table.z1)/2,2.23,1.17,'#000000ed');
   }
   ctx.globalCompositeOperation='lighter';
   for (const p of PLACES) {
@@ -119,21 +117,23 @@ function coronas(glow:Glow[]) {
   const g=new BufferGeometry();
   g.setAttribute('position',new Float32BufferAttribute(glow.flatMap(([x,y,z])=>[x,y,z]),3));
   g.setAttribute('radius',new Float32BufferAttribute(glow.map(p=>p[3]),1));
-  const uniforms = {scale:{value:1},time:{value:0},night:{value:0}};
+  const uniforms = {scale:{value:1},time:{value:0},night:{value:0},kindle:{value:new Float32Array(LAMPS.length)}};
   const points = new Points(g,new ShaderMaterial({
     transparent:true,blending:AdditiveBlending,depthWrite:false,uniforms,
-    vertexShader:`attribute float radius;uniform float scale,time,night;varying vec3 light;
+    vertexShader:`attribute float radius;uniform float scale,time,night,kindle[${LAMPS.length}];varying vec3 light;
     void main(){
       vec4 mv=modelViewMatrix*vec4(position,1.);
       float d=-mv.z;
       bool far=radius==.715;
       float wave=.76+.24*sin(time*2.1+position.x*11.);
       light=(far?vec3(.65,.94,.61):vec3(1.,.424,.086))*wave;
-      light*=exp(-.0012*d*d)*smoothstep(.15,1.1,d);
+      int lamp=gl_VertexID-${glow.length-1-LAMPS.length};
       if(far) {mv.y+=wave*.5; light*=.48+night;}
-      else if(gl_VertexID<${glow.length-1-LAMPS.length} || gl_VertexID==${glow.length-1}) light*=1.-.65*night;
+      else if(lamp>=0 && lamp<${LAMPS.length}) light=mix(light,vec3(.29,1.03,1.52),kindle[lamp]);
+      else light*=1.-.65*night;
+      light*=exp(-.0012*d*d)*smoothstep(.37,1.84,d);
       if(radius<=0.) light=vec3(0.);
-      gl_PointSize=max(2.,radius*scale*projectionMatrix[1][1]/max(.1,d));
+      gl_PointSize=clamp(radius*scale*projectionMatrix[1][1]/max(.1,d),2.,max(2.,scale*.68));
       gl_Position=projectionMatrix*mv;
       gl_Position.z-=.001;
     }`,
@@ -196,13 +196,15 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
     const bulb = new Mesh(glazing,new MeshBasicMaterial());
     bulb.position.set(l.x,0,l.z); root.add(bulb);
     glow.push([l.x,2.06,l.z,2.24]);
-    return {bulb,seconds:0,lit:false,collapse:0};
+    return {bulb,seconds:0,lit:false,collapse:0,flare:0};
   });
   glow.push([0,1,0,1.96]);
   const aura = coronas(glow); root.add(aura.points);
   const auraPositions = aura.points.geometry.getAttribute('position');
   const auraSizes = aura.points.geometry.getAttribute('radius');
   const cold = new Color(0x493727), hot = new Color(0xffbf56).multiplyScalar(4.62);
+  const catchLight=new Color(0x7eeeff).multiplyScalar(3.91);
+  let wasNight=false;
   const offEvent = game.onMessage(msg=>{
     if (msg.t==='event' && msg.event.kind==='flicker') {
       const id=msg.event.lamp;
@@ -261,11 +263,11 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
       const cuts=next.notches;
       if (cuts?.place!==tallyPlace?.place) {
         tallyPlace=cuts;
-        const station=cuts && PLACES.find(p=>p.id===cuts.place)?.station;
-        notches.visible=!!station;
-        if (station) {
-          const side=Math.sign(station.z);
-          notches.position.set(station.x,2.31,station.z+side*1.041);
+        const bench=cuts && benches.find(b=>b.table.place===cuts.place);
+        notches.visible=!!bench;
+        if (bench) {
+          const {table,side,rail}=bench;
+          notches.position.set((table.x0+table.x1)/2,2.31,rail-side*.069);
           notches.rotation.y=side<0?0:Math.PI;
         }
       }
@@ -317,21 +319,30 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
         l.seconds=Math.max(0,l.seconds-dt);
         const on=!view || view.litLamps.includes(LAMPS[i]!.id);
         if (l.lit && !on && phase==='night') l.collapse=.92;
+        if (!l.lit && on && wasNight && phase==='night') l.flare=.51;
         l.lit=on;
         l.collapse=on?0:Math.max(0,l.collapse-dt);
+        l.flare=on?Math.max(0,l.flare-dt):0;
+        const flare=MathUtils.smoothstep(l.flare,0,.51);
+        aura.uniforms.kindle.value[i]=flare;
         if (!on) l.seconds=0;
         let power=on?1:0;
         if (l.seconds>0) power=game.settings.reducedFlicker ? 1-.27*sin(l.seconds*Math.PI/LAMP_WARNING_SECONDS) : .62+.33*sin(16*l.seconds)+.045*sin(43*l.seconds);
         if (Math.max(0,r.z)!==power) {
           auraSizes.setX(glow.length-1-lamps.length+i,2.24*power); auraSizes.needsUpdate=true;
         }
+        // Protection returns before the wick warms. Only the glass and its halo change colour.
         r.z=on?power:-MathUtils.smoothstep(l.collapse,0,.92);
-        l.bulb.material.color.copy(cold).lerp(hot,power);
+        l.bulb.material.color.copy(cold);
+        if (!on) continue;
         const d=(r.x-camera.position.x)**2+(r.y-camera.position.z)**2;
-        if (power && d<closest) {
+        const proximity=MathUtils.smoothstep(d+(camera.position.y-2.05)**2,.17,2.89);
+        l.bulb.material.color.lerp(hot,power).lerp(catchLight,flare).multiplyScalar(.157+.843*proximity);
+        if (d<closest) {
           closest=d; lantern.position.set(r.x,2.05,r.y); lantern.intensity=power*6.2;
         }
       }
+      wasNight=phase==='night';
       if (closest===Infinity) lantern.intensity=0;
       ground.render(seconds,night); composer.render(dt);
     },

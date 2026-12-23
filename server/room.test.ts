@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest';
 import {
-  GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS, HUNT_SENSE_RANGE, INPUT_DT, NAME_MAX, PHASE_SECONDS,
-  REJOIN_GRACE_SECONDS, RUN_SPEED, SIGHT_RANGE, VOICE_RANGE,
+  BREATHS_PER_NIGHT, EMBER_COST, EMBERS_AFLOAT, GATHER_AFTER_SECONDS, GATHER_BELL_SECONDS,
+  HUNT_SENSE_RANGE, INPUT_DT, NAME_MAX, PHASE_SECONDS, REJOIN_GRACE_SECONDS, RUN_SPEED,
+  SIGHT_RANGE, VOICE_RANGE, WISP_SPEED,
 } from '../shared/constants.ts';
-import { LAMPS, PLACES } from '../shared/layout.ts';
+import { LAMPS, PLACES, seatPosition } from '../shared/layout.ts';
 import type { ClientMsg, ServerMsg, View } from '../shared/protocol.ts';
 import { decode, MESSAGE_BYTES } from './messages.ts';
 import { Peer, Rooms } from './room.ts';
@@ -140,6 +141,7 @@ test('a bot holds the dropped seat through day and the human resumes from its ac
   rooms.tick(55);
   const back = new Client(rooms, visitor.welcome.room, visitor.welcome.token, 55);
   expect(back.view.self.id).toBe(visitor.welcome.id);
+  expect(back.view.round).toBe(1);
   expect(back.view.self.ackSeq).toBeGreaterThan(0);
   expect(back.view.self.errand?.done).toBe(true);
 });
@@ -179,6 +181,7 @@ test('reject invalid fields, unknown actions, oversized or binary-shaped payload
     { t: 'move', inputs: [] }, { t: 'move', inputs: [{ seq: -1 }] }, { t: 'vote', ballot: [] },
     { t: 'lantern', on: 1 }, { t: 'errand', active: 'false' }, { t: 'flicker', lamp: null },
     { t: 'take-trace' }, { t: 'show-evidence' }, { t: 'snuff' }, { t: 'chat', text: '  ' },
+    { t: 'breathe', lamp: 'moot-south', kind: 'other' }, { t: 'breathe', kind: 'draw' },
     { t: 'rtc', to: 'p2', data: { ...ready, payload: 'other' } }, { t: 'admin' }];
   for (const msg of malformed) expect(decode(JSON.stringify(msg))).toBeNull();
   expect(decode('{')).toBeNull();
@@ -226,6 +229,8 @@ test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit 
   expect(viewer.view.wax).toBe(0);
   expect(culprit.view.players[partner.seat]!.side).toBe('hollow');
   expect(culprit.view.players[victim.seat]!.side).toBeUndefined();
+  Object.assign(fen[0]!, seatPosition(fen[0]!.seat, 7));
+  rooms.tick(moot);
   rooms.tick(night);
   for (const p of [attacker, victim]) Object.assign(p, { x: 0, z: 2 });
   culprit.send({ t: 'snuff', target: victim.id }, night);
@@ -248,7 +253,14 @@ test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit 
   expect(viewer.view.traces).toHaveLength(1);
   expect(viewer.stream.join('\n')).not.toMatch(/hollow|culprit|pendingWax|snuffed-you|errand-done|departure/);
   for (const msg of viewer.messages()) {
-    if (msg.t === 'view') for (const p of msg.players) expect(p).not.toHaveProperty('side');
+    if (msg.t !== 'view') continue;
+    expect(msg.embers).toEqual([]);
+    expect(msg.self).toMatchObject({ embers: 0, breathsLeft: 0 });
+    expect(msg).not.toHaveProperty('shelter');
+    for (const p of msg.players) {
+      expect(p).not.toHaveProperty('side');
+      expect(p).not.toHaveProperty('embers');
+    }
   }
   const trace = viewer.view.traces[0]!;
   culprit.send({ t: 'take-trace', id: trace.id }, dawn);
@@ -261,6 +273,66 @@ test('a serialized Fenfolk stream conceals roles, current-night deaths, culprit 
   expect(culprit.view.self.evidence).toHaveLength(1);
 });
 
+test('a wisp crosses a moot on the same movement budget with no change in a living player’s stream', () => {
+  const { rooms, clients, fen } = fullRoom(7);
+  const walker = fen[0]!;
+  const ghost = clients[walker.seat]!;
+  const observer = clients[fen[1]!.seat]!;
+  walker.status = 'snuffed';
+  Object.assign(walker, { x: -8, z: 0 });
+  fen[2]!.status = 'banished';
+  fen[2]!.embers = 3;
+  rooms.tick(moot);
+  const before = observer.view;
+  expect(ghost.view.self.x).toBe(-8);
+  expect(ghost.view.embers).toHaveLength(EMBERS_AFLOAT);
+  expect(ghost.view.players[fen[2]!.seat]!.embers).toBe(3);
+  expect(ghost.view.players[fen[1]!.seat]!).not.toHaveProperty('embers');
+  let seq = 0;
+  const walk = () => Array.from({ length: 6 }, () => ({ seq: ++seq, yaw: -Math.PI / 2, run: false, forward: 1, right: 0 }));
+  ghost.send({ t: 'move', inputs: walk() }, moot);
+  ghost.send({ t: 'move', inputs: walk() }, moot);
+  rooms.tick(moot);
+  expect(ghost.view.self.ackSeq).toBe(6);
+  expect(ghost.view.self.x).toBeCloseTo(-8 + 6 * INPUT_DT * WISP_SPEED);
+  for (let i = 1; i <= 24; i++) ghost.send({ t: 'move', inputs: walk() }, moot + i * 0.1);
+  rooms.tick(moot + 2.4);
+  expect(ghost.view.self.x).toBeGreaterThan(7);
+  expect(ghost.view.self.ackSeq).toBe(seq);
+  expect(observer.view).toEqual({ ...before, remaining: observer.view.remaining, tick: observer.view.tick });
+  expect(observer.view.players[walker.seat]!.pos).toBeNull();
+  for (const msg of observer.messages()) if (msg.t === 'view') {
+    expect(msg.embers).toEqual([]);
+    for (const p of msg.players) expect(p).not.toHaveProperty('embers');
+  }
+  rooms.tick(night);
+  expect(ghost.view.self.breathsLeft).toBe(BREATHS_PER_NIGHT);
+  expect(ghost.view.self.x).toBeGreaterThan(7);
+});
+
+test('banishment starts at the seat and a valid breath reveals only changed light to the living', () => {
+  const { rooms, clients, fen, round } = fullRoom(7);
+  const target = fen[0]!;
+  const ghost = clients[target.seat]!;
+  const observer = clients[fen[1]!.seat]!;
+  rooms.tick(moot);
+  for (const c of clients) if (c !== ghost) c.send({ t: 'vote', ballot: target.id }, moot);
+  rooms.tick(night);
+  const seat = seatPosition(target.seat, 7);
+  expect(ghost.view.self).toMatchObject({ status: 'banished', x: seat.x, z: seat.z });
+  const lamp = LAMPS.find(l => !round.litLamps.includes(l.id))!;
+  Object.assign(target, { x: lamp.x, z: lamp.z, embers: EMBER_COST });
+  rooms.tick(night);
+  const before = observer.view;
+  const messages = observer.stream.length;
+  ghost.send({ t: 'breathe', kind: 'kindle', lamp: lamp.id }, night);
+  rooms.tick(night);
+  expect(observer.stream.length).toBe(messages + 1);
+  expect(observer.view).toEqual({ ...before, tick: observer.view.tick, litLamps: [...before.litLamps, lamp.id] });
+  expect(ghost.view.self).toMatchObject({ embers: 0, breathsLeft: BREATHS_PER_NIGHT - 1 });
+  expect(observer.view.players[target.seat]!).not.toHaveProperty('embers');
+});
+
 test('a stand-in bot snuffing sends no confirmation to a human, including on rejoin', () => {
   const { rooms, clients, fen, hollow } = fullRoom(7);
   const attacker = hollow[0]!;
@@ -268,6 +340,7 @@ test('a stand-in bot snuffing sends no confirmation to a human, including on rej
   const identity = client.welcome;
   const late = night + PHASE_SECONDS.night - 12;
   rooms.tick(late);
+  for (const witness of fen.slice(1)) Object.assign(witness, { x: 4, z: 39 });
   Object.assign(attacker, { x: 0, z: 2 });
   Object.assign(fen[0]!, { x: 1, z: 2 });
   rooms.disconnect(client.peer, late);
@@ -276,6 +349,24 @@ test('a stand-in bot snuffing sends no confirmation to a human, including on rej
   const back = new Client(rooms, identity.room, identity.token, late + 2);
   expect(back.view.self.snuffUsed).toBe(true);
   for (const c of [...clients, back]) expect(c.stream.join()).not.toContain('you-snuffed');
+});
+
+test('a distant scent discloses only an eighth-turn heading and stays stale for twelve seconds', () => {
+  const { rooms, clients, fen, hollow } = fullRoom(7);
+  const hunter = clients[hollow[0]!.seat]!;
+  rooms.tick(night);
+  Object.assign(hollow[0]!, { x: 0, z: 2 });
+  for (const p of fen) Object.assign(p, { x: 4, z: 40 });
+  Object.assign(fen[0]!, { x: 1, z: 2 - HUNT_SENSE_RANGE - 4 });
+  rooms.tick(night + 0.1);
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0 });
+  Object.assign(fen[0]!, { x: 10, z: 1 });
+  rooms.tick(night + 11.9);
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: 0 });
+  rooms.tick(night + 12);
+  expect(hunter.view.self.hunt).toEqual({ state: 'distant', heading: -Math.PI / 2 });
+  expect(hunter.view.self.canSnuff).toBeNull();
+  expect(clients[fen[0]!.seat]!.view.self.hunt).toBeNull();
 });
 
 test('hunt chooses the nearest living Fenfolk and prioritizes lantern, lamp, range, then readiness', () => {
@@ -288,9 +379,9 @@ test('hunt chooses the nearest living Fenfolk and prioritizes lantern, lamp, ran
   rooms.tick(night);
   for (const f of fen) Object.assign(f, { x: 4, z: 40 });
   Object.assign(attacker, { x: 0, z: 2 });
-  Object.assign(prey, { x: 0, z: 2 + HUNT_SENSE_RANGE + 0.1 });
+  Object.assign(prey, { x: 0, z: 2 + HUNT_SENSE_RANGE });
   rooms.tick(night);
-  expect(hunter.view.self.hunt).toBeNull();
+  expect(hunter.view.self.hunt).toMatchObject({ target: prey.id });
   const lamp = LAMPS.find(l => round.litLamps.includes(l.id))!;
   for (const f of fen) Object.assign(f, { x: -lamp.x, z: -lamp.z });
   Object.assign(attacker, { x: lamp.x - 1, z: lamp.z - 3 });
@@ -360,9 +451,15 @@ test('notches include partial work and Hollow work without disclosing identities
   rooms.tick(GATHER_AFTER_SECONDS);
   expect(round.pendingWax).toBe(0);
   expect(watcher.view.notches).toEqual({ place: 'ferry', count: 2 });
+  expect(watcher.view.gathering).toEqual({ inside: 5, living: 7 });
+  expect(watcher.view.closing).toBeNull();
+  clients[worker.seat]!.send({ t: 'errand', active: true }, GATHER_AFTER_SECONDS);
+  rooms.tick(GATHER_AFTER_SECONDS + 6);
   expect(watcher.view.closing).toEqual({ why: 'gathered', seconds: GATHER_BELL_SECONDS });
-  expect(watcher.view.remaining).toBe(PHASE_SECONDS.day - GATHER_AFTER_SECONDS);
+  expect(watcher.view.remaining).toBe(PHASE_SECONDS.day - GATHER_AFTER_SECONDS - 6);
+  const moot = GATHER_AFTER_SECONDS + 6 + GATHER_BELL_SECONDS;
   rooms.tick(moot);
+  expect(watcher.view.gathering).toBeNull();
   expect(watcher.view.notches).toBeNull();
   for (const c of clients) c.send({ t: 'vote', ballot: 'empty-chair' }, moot);
   rooms.tick(moot + 1);
@@ -393,6 +490,7 @@ test('chat and rtc share proximity and death boundaries; night refusals reveal n
   expect(to.stream).toHaveLength(before);
   const refusal = from.stream.slice(notHeard);
   expect(refusal).toEqual([]);
+  victim.errand!.done = true;
   rooms.tick(PHASE_SECONDS.day);
   victim.z = SIGHT_RANGE + 10;
   from.send(chat, PHASE_SECONDS.day);
@@ -448,6 +546,7 @@ test('lobby and over connect everyone; only the host can reset, with no role or 
   const dawn = PHASE_SECONDS.day + PHASE_SECONDS.moot + PHASE_SECONDS.night;
   rooms.tick(dawn);
   expect(host.view.phase).toBe('over');
+  expect(host.view.round).toBe(1);
   expect(host.view.players.every(p => p.side)).toBe(true);
   guest.send({ t: 'chat', text: 'I knew it' }, dawn);
   expect(host.messages().at(-1)).toMatchObject({ t: 'chat', channel: 'lobby' });
@@ -459,5 +558,5 @@ test('lobby and over connect everyone; only the host can reset, with no role or 
   expect(host.view.players).toHaveLength(2);
   host.send({ t: 'start' }, dawn);
   rooms.tick(dawn);
-  expect(guest.view).toMatchObject({ phase: 'day', day: 1, wax: 0, self: { status: 'living' } });
+  expect(guest.view).toMatchObject({ round: 2, phase: 'day', day: 1, wax: 0, self: { status: 'living' } });
 });

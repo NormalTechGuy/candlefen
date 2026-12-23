@@ -42,6 +42,10 @@ export class Finish extends Pass {
       vec2 p=st-.5;
       c=(c+glow*.063)*(1.1-.83*dot(p,p));
       c=c*(1.+.22*c)/(1.+c);
+      // Compress only the brightest highlights; retain hue when a wisp brushes a lit wall.
+      float peak=max(c.r,max(c.g,c.b));
+      float shoulder=max(0.,peak-.72);
+      c*=1.-shoulder*shoulder/((.28+shoulder)*max(peak,.001));
       c=mix(vec3(dot(c,vec3(.22,.68,.1))),c,1.055);
       gl_FragColor=vec4(max(vec3(.0008),c),1.);
       #include <colorspace_fragment>

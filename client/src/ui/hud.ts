@@ -1,10 +1,10 @@
 import type { PlaceId, View } from '../../../shared/protocol.ts';
-import { LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS } from '../../../shared/constants.ts';
+import { EMBER_COST, LAMP_WARNING_SECONDS, LANTERN_OIL_SECONDS } from '../../../shared/constants.ts';
 import { distanceSq, protectedByLamp } from '../../../shared/rules.ts';
 import type { Game } from '../contracts.ts';
 import { icon, seal } from './art.ts';
 import { el, status } from './dom.ts';
-import { bearing, dawnHint, destination, huntText, keyName, places, safety, sideName } from './rules.ts';
+import { bearing, bellText, dawnHint, destination, huntText, keyName, lampActions, pickupText, places, safety, sideName } from './rules.ts';
 import type { SearchState } from './rules.ts';
 
 export function roleCard(view: View, key: string) {
@@ -35,16 +35,19 @@ export function hud(game: Game) {
   const wax = el('span');
   const mic = el('span');
   details.append(wax, mic);
+  const gathering = el('span', 'gathering');
   const closing = el('strong', 'closing');
-  clock.append(phase, time, details, closing);
+  clock.append(phase, time, details, gathering, closing);
   const errand = el('div', 'errand ink');
   const compass = el('span', 'muted');
   const site = el('h3');
   const hint = el('span', 'direction');
-  const notches = el('div', 'muted notches');
+  const notches = el('div', 'notches ink');
   const protection = el('div', 'protection');
   const safetyLabel = el('span');
-  errand.append(compass, site, hint, notches, protection);
+  errand.append(compass, site, hint, protection);
+  const taskStack = el('div', 'task-stack');
+  taskStack.append(errand, notches);
   const lamp = el('div', 'oil ink');
   const fuel = el('span');
   const gauge = el('meter');
@@ -61,7 +64,9 @@ export function hud(game: Game) {
   const search = el('div', 'search ink');
   const caption = status('caption ink');
   const commands = el('div', 'commands ink');
-  layer.append(clock, errand, lamp, bag, search, cross, prompt, commands, caption);
+  const timeStack = el('div', 'time-stack');
+  timeStack.append(clock, search);
+  layer.append(timeStack, taskStack, lamp, bag, cross, prompt, commands, caption);
   let last: View | undefined;
   let lastHeading = '';
   let lastPhase = '';
@@ -70,8 +75,9 @@ export function hud(game: Game) {
   let looking = false;
   let searchPlace: PlaceId | null = null;
   let searchState: SearchState = 'looking';
-  let nearTaken = false;
-  let reportedTaken = false;
+  let nearTaken: string | null = null;
+  let reportedTaken: string | null = null;
+  let lampLit = false;
   const flickering: string[] = [];
   let flickerUntil = 0;
   function focus() {
@@ -79,11 +85,15 @@ export function hud(game: Game) {
     const f = game.focus;
     const { self } = last;
     // Offer a key only for what the controller will act on.
-    const kind = last.phase === 'moot' ? 'moot' : f?.kind ?? (nearTaken ? 'searched' : undefined);
-    if (lastKind === kind && reportedTaken === nearTaken) return;
+    const taken = f?.kind === 'searched' ? f.id : nearTaken;
+    const kind = last.phase === 'moot' ? 'moot' : f?.kind === 'trace' && f.id === taken
+      ? 'searched' : f?.kind ?? (taken ? 'searched' : undefined);
+    const lit = f?.kind === 'lamp' && f.lit;
+    if (lastKind === kind && reportedTaken === taken && lampLit === lit) return;
     lastKind = kind;
-    reportedTaken = nearTaken;
-    const disturbed = 'Someone has already searched here';
+    reportedTaken = taken;
+    lampLit = lit;
+    const disturbed = taken ? pickupText(taken, self.evidence) : '';
     if (kind === 'searched') {
       if (searchState === 'looking') {
         searchState = 'searched';
@@ -97,12 +107,21 @@ export function hud(game: Game) {
       return;
     }
     const key = el('kbd', '', keyName(keys.interact));
-    if (kind === 'moot') prompt.replaceChildren(key, ' Evidence & vote');
+    if (kind === 'moot') prompt.replaceChildren(key, self.status === 'living' ? ' Evidence & vote' : ' Watch the moot');
     else if (kind === 'errand') prompt.replaceChildren('Hold ', key, ' Work on errand');
     else if (kind === 'snuff') prompt.replaceChildren(key, ' Snuff');
     else if (kind === 'trace') prompt.replaceChildren(key, ' Take trace');
-    else if (kind === 'lamp') prompt.replaceChildren(key, ' Flicker lamp');
-    if (nearTaken) prompt.append(el('div', 'muted', disturbed));
+    else if (kind === 'lamp') {
+      const { flicker, action, breath } = lampActions(last.phase, lit, self);
+      const first = el('div');
+      first.append(key, ' Flicker');
+      if (flicker) first.append(el('span', 'muted', ` · ${flicker}`));
+      const second = el('div');
+      second.append(el('kbd', '', keyName(keys.lantern)), ` ${action}`);
+      if (breath) second.append(el('span', 'muted', ` · ${breath}`));
+      prompt.replaceChildren(first, second);
+    }
+    if (taken) prompt.append(el('div', 'muted', disturbed));
   }
   function update(view: View, open: boolean, vote: boolean) {
     const { self, remaining, day } = view;
@@ -117,47 +136,53 @@ export function hud(game: Game) {
       commands.textContent = `${keyName(keys.chat)} Chat · ${keyName(keys.role)} Side · ${keyName(keys.menu)} Menu`;
       lastKind = '';
       lastHeading = '';
-      errand.hidden = moot;
       compass.hidden = site.hidden = view.phase === 'night' && !wisp;
       protection.hidden = view.phase !== 'night' || wisp || self.side === 'hollow';
       bag.hidden = lamp.hidden = moot || wisp;
-      commands.hidden = open || moot;
-      cross.hidden = open || moot;
+      commands.hidden = open || (moot && !wisp);
+      cross.hidden = open || (moot && !wisp);
       prompt.hidden = open;
     }
     const sec = Math.ceil(remaining!);
     text(time, `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
     text(wax, `Dawn wax · ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`);
-    const end = view.closing;
-    text(closing, end ? `${end.why === 'settled' ? 'Votes settled ·' : 'The bell rings in'} ${Math.ceil(end.seconds)} s` : '');
+    const crowd = view.gathering;
+    text(gathering, crowd ? `In the moothouse · ${crowd.inside} of ${crowd.living}` : '');
+    text(closing, bellText(view.closing, crowd, self));
     text(mic, window.isSecureContext && game.settings.microphone ? 'Mic on' : 'Mic off');
-    clock.classList.toggle('at-moot', vote);
-    nearTaken = false;
+    timeStack.classList.toggle('at-moot', vote);
+    taskStack.hidden = moot && (!wisp || vote);
+    nearTaken = null;
     if (moot) searchPlace = null;
     if (view.phase === 'day' && !wisp) {
-      if (last && self.evidence.length > last.self.evidence.length) searchState = 'kept';
+      if (last && self.evidence.length > last.self.evidence.length) {
+        searchState = 'kept';
+        lastKind = '';
+      }
       for (const trace of view.traces) {
         if (trace.taken && distanceSq(self, trace) <= 9) {
-          nearTaken = true;
+          nearTaken = trace.id;
           if (searchState === 'looking') searchState = 'searched';
           break;
         }
       }
       text(search, dawnHint(searchPlace, searchState, self));
     }
-    search.hidden = !searchPlace || view.phase !== 'day' || wisp;
-    if (!moot) {
+    search.hidden = !searchPlace || view.phase !== 'day' || wisp || searchState === 'kept';
+    if (!moot || wisp) {
       const me = view.players.find(p => p.id === self.id);
-      const count = view.notches?.count;
-      text(notches, count === undefined ? '' : `${count} ${count === 1 ? 'has' : 'have'} worked here today`);
+      const work = view.notches;
+      text(notches, work ? `${places.get(work.place)!.name} · ${work.count} ${work.count === 1 ? 'has' : 'have'} worked here today` : '');
       const heading = me?.pos ? bearing(me.pos.yaw) : '';
       if (lastHeading !== heading || changed) {
         compass.textContent = wisp ? 'Wisp' : `Facing ${heading || 'the fen'}`;
         lastHeading = heading;
       }
       if (wisp) {
-        text(site, 'Drift through walls');
-        text(hint, view.phase === 'day' ? 'Flicker a lamp at night' : self.flickerUsed ? 'Flicker spent' : 'One flicker left');
+        if (last?.self.embers !== self.embers || last.self.breathsLeft !== self.breathsLeft || last.self.flickerUsed !== self.flickerUsed) lastKind = '';
+        text(site, `Embers · ${self.embers} / ${EMBER_COST}`);
+        text(hint, moot ? 'Gather embers while they talk' : view.phase === 'day' ? 'Gather embers for tonight' :
+          `${self.breathsLeft} breath${self.breathsLeft === 1 ? '' : 's'} left tonight`);
       } else {
         const { errand: task } = self;
         if (view.phase === 'day' && task) {
