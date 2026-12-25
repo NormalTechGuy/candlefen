@@ -245,7 +245,7 @@ export const createActors: CreateActors = (game, scene, camera) => {
   function arrangeNames(view: View) {
     tags.sort(priority);
     const moot = view.phase === 'moot';
-    const voting = moot && !game.pointerLocked && view.self.status === 'living';
+    const voting = moot && !game.captured && view.self.status === 'living';
     const projection = camera.projectionMatrix.elements;
     const em = Math.max(16, Math.min(20, innerWidth * 0.01)) * game.settings.textScale;
     const inset = Math.max(12, Math.min(36, innerWidth * 0.02));

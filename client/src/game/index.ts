@@ -1,6 +1,7 @@
 import type { PerspectiveCamera } from 'three';
 import type { ClientMsg, ServerMsg, View } from '../../../shared/protocol.ts';
 import type { Game, Settings } from '../contracts.ts';
+import { CameraCapture } from './capture.ts';
 import { Controller } from './controller.ts';
 import { loadSettings, saveSettings, validateSettings } from './settings.ts';
 
@@ -34,7 +35,9 @@ export function createGame(canvas: HTMLCanvasElement, camera: PerspectiveCamera,
   const messages = new Set<(msg: ServerMsg) => void>();
   const connections = new Set<(state: State) => void>();
   const changes = new Set<(settings: Readonly<Settings>) => void>();
-  let settings = loadSettings();
+  const touch = matchMedia('(pointer: coarse)').matches;
+  const capture = new CameraCapture(touch ? null : canvas);
+  let settings = loadSettings(touch);
   let view: View | null = null;
   let socket: WebSocket;
   let join = storedSeat(room);
@@ -43,6 +46,7 @@ export function createGame(canvas: HTMLCanvasElement, camera: PerspectiveCamera,
   let timer = 0;
   let closed = false;
   let joined = false;
+  let lastTraffic = 0;
   const notify = (next: State) => {
     state = next;
     for (const fn of connections) fn(next);
@@ -51,38 +55,14 @@ export function createGame(canvas: HTMLCanvasElement, camera: PerspectiveCamera,
     get settings() { return settings; },
     get view() { return view; },
     get focus() { return controller.focus; },
-    get pointerLocked() { return document.pointerLockElement === canvas; },
+    touch,
+    get pad() { return controller.pad; },
+    get captured() { return capture.captured; },
     setInterfaceOpen(open) {
       controller.setOpen(open);
-      if (open && game.pointerLocked) document.exitPointerLock();
+      if (open) capture.release();
     },
-    async capturePointer() {
-      if (game.pointerLocked) return true;
-      if (!canvas.requestPointerLock) return false;
-      // Older browsers return void and signal both outcomes with events only.
-      const request = async (raw: boolean) => {
-        const events = new AbortController();
-        const changed = new Promise<void>(resolve => {
-          const done = () => resolve();
-          document.addEventListener('pointerlockchange', done, { signal: events.signal });
-          document.addEventListener('pointerlockerror', done, { signal: events.signal });
-        });
-        try {
-          await (canvas.requestPointerLock(raw ? { unadjustedMovement: true } : undefined) ?? changed);
-          return game.pointerLocked;
-        } finally {
-          events.abort();
-        }
-      };
-      try {
-        return await request(true);
-      } catch (error) {
-        if (error instanceof TypeError || (error instanceof DOMException && error.name === 'NotSupportedError')) {
-          return request(false).catch(() => false);
-        }
-        return false;
-      }
-    },
+    capture() { return capture.capture(); },
     send(msg) {
       if (msg.t === 'join') {
         const code = msg.room.trim().toUpperCase();
@@ -117,12 +97,14 @@ export function createGame(canvas: HTMLCanvasElement, camera: PerspectiveCamera,
     const url = new URL('/ws', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
+    lastTraffic = Date.now();
     notify('connecting');
     socket.onopen = () => {
       if (join) socket.send(JSON.stringify(join));
       notify('open');
     };
     socket.onmessage = event => {
+      lastTraffic = Date.now();
       const msg = JSON.parse(event.data) as ServerMsg;
       if (msg.t === 'welcome' && join) {
         retry = 400;
@@ -147,15 +129,36 @@ export function createGame(canvas: HTMLCanvasElement, camera: PerspectiveCamera,
       joined = false;
       controller.disconnected();
       notify('lost');
-      timer = window.setTimeout(connect, retry);
+      if (!touch || !document.hidden) timer = window.setTimeout(connect, retry);
       retry = Math.min(8000, retry * 2);
     };
   }
+  function resume(): void {
+    if (document.hidden) return;
+    // Safari may thaw a stale socket before it dispatches close. In a joined
+    // room snapshots arrive continuously; reuse the token, not the stale peer.
+    const stale = touch && (joined || socket.readyState === WebSocket.CONNECTING) && Date.now() - lastTraffic > 1000;
+    if (socket.readyState < WebSocket.CLOSING && !stale) return;
+    window.clearTimeout(timer);
+    socket.onopen = socket.onmessage = socket.onclose = null;
+    socket.close();
+    if (joined) {
+      joined = false;
+      controller.disconnected();
+    }
+    retry = 400;
+    connect();
+  }
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('pageshow', resume);
   connect();
   return {
     game, controller,
     dispose() {
       closed = true;
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('pageshow', resume);
+      capture.release();
       controller.dispose();
       window.clearTimeout(timer);
       socket.close();

@@ -1,7 +1,7 @@
 import {
   AdditiveBlending, BufferGeometry, CanvasTexture, Color, DirectionalLight, DoubleSide, Float32BufferAttribute, Group,
   HemisphereLight, InstancedMesh, MathUtils, Mesh, MeshBasicMaterial, MeshPhongMaterial, PCFShadowMap,
-  PointLight, Points, ShaderMaterial, Vector2, Vector3,
+  HalfFloatType, PointLight, Points, ShaderMaterial, UnsignedByteType, Vector2, Vector3, WebGLRenderTarget,
 } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -15,6 +15,7 @@ import { Finish } from './finish.ts';
 import { benches, chairs, furnish, greatCandle, tally, track } from './furnish.ts';
 import type { Glow } from './furnish.ts';
 import { boardwalks, house } from './village.ts';
+import { PhoneResolution } from './resolution.ts';
 
 const work = PLACES.flatMap(p=>p.station ? [new Vector2(p.station.x,p.station.z)] : []);
 
@@ -58,7 +59,7 @@ function floorLight(texture:CanvasTexture,seats:number) {
 /** Light the exact protection disc, including plank intersections beyond a doorway. */
 function wetTimber(lamps:Vector3[], field:CanvasTexture, darkness:{value:number}) {
   const material = new MeshPhongMaterial({
-    vertexColors:true,map:surfaces(),side:DoubleSide,specular:0x33271f,shininess:29,
+    vertexColors:true,map:surfaces(),side:DoubleSide,specular:0x33271f,shininess:29,precision:'highp',
   });
   material.onBeforeCompile = shader => {
     shader.uniforms.lamps={value:lamps}; shader.uniforms.work={value:work};
@@ -119,7 +120,7 @@ function coronas(glow:Glow[]) {
   g.setAttribute('radius',new Float32BufferAttribute(glow.map(p=>p[3]),1));
   const uniforms = {scale:{value:1},time:{value:0},night:{value:0},kindle:{value:new Float32Array(LAMPS.length)}};
   const points = new Points(g,new ShaderMaterial({
-    transparent:true,blending:AdditiveBlending,depthWrite:false,uniforms,
+    transparent:true,blending:AdditiveBlending,depthWrite:false,uniforms,precision:'highp',
     vertexShader:`attribute float radius;uniform float scale,time,night,kindle[${LAMPS.length}];varying vec3 light;
     void main(){
       vec4 mv=modelViewMatrix*vec4(position,1.);
@@ -172,7 +173,12 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
     const c=new Carving(45+i);
     house(c,place); furnish(c,place,glow); build(c.geometry());
   }
-  const ground = fen(scene,root,camera,renderer,wood,glow,lamps);
+  // Either extension makes RGBA16F renderable in WebGL 2. Linear half-float sampling is core.
+  const gl=renderer.getContext();
+  const type=gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float')
+    ? HalfFloatType : UnsignedByteType;
+  const phone=game.touch ? new PhoneResolution() : null;
+  const ground = fen(scene,root,camera,renderer,wood,glow,lamps,game.touch,type);
   const chairRing = build(chairs(MIN_SEATS));
   let seats=MIN_SEATS;
   const candle = build(greatCandle()); candle.position.y=.486;
@@ -217,30 +223,55 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
   notches.visible=false;
   let tallyCount=0;
   let tallyPlace:View['notches']=null;
-  const composer = new EffectComposer(renderer);
-  const first = new RenderPass(scene,camera), finish = new Finish();
+  const composer = new EffectComposer(renderer,new WebGLRenderTarget(1,1,{type}));
+  const first = new RenderPass(scene,camera), finish = new Finish(game.touch,type);
   composer.addPass(first); composer.addPass(finish);
   const oldPixelRatio = renderer.getPixelRatio(), oldShadow = renderer.shadowMap.enabled, oldType=renderer.shadowMap.type;
   const size = renderer.getSize(new Vector2());
   let quality:Settings['quality'] = game.settings.quality;
+  function viewport(ratio:number) {
+    const target=composer.readBuffer;
+    const w=Math.max(1,Math.floor(target.width*ratio)), h=Math.max(1,Math.floor(target.height*ratio));
+    finish.viewport(target,w,h);
+    ground.viewport(w,h);
+    aura.uniforms.scale.value=h*.5;
+  }
   function resize(width:number,height:number) {
     size.set(width,height);
     const level = quality==='high'?2:quality==='medium'?1:0;
-    const ratio = Math.min(window.devicePixelRatio,[.72,.94,1.35][level]!);
-    renderer.setPixelRatio(ratio); renderer.setSize(width,height,false);
-    composer.setPixelRatio(ratio); composer.setSize(width,height);
-    ground.size(width*ratio,height*ratio,level);
-    aura.uniforms.scale.value=height*ratio*.5;
+    if (phone) {
+      const ratio=phone.resize(width,height,level,window.devicePixelRatio);
+      const w=Math.floor(width*ratio), h=Math.floor(height*ratio);
+      if(renderer.domElement.width!==w || renderer.domElement.height!==h || renderer.getPixelRatio()!==ratio) {
+        renderer.setDrawingBufferSize(width,height,ratio);
+      }
+      composer.setPixelRatio(1); composer.setSize(w,h);
+      ground.size(w,h,level);
+      viewport(phone.ratio);
+    } else {
+      const ratio = Math.min(window.devicePixelRatio,[.72,.94,1.35][level]!);
+      renderer.setPixelRatio(ratio); renderer.setSize(width,height,false);
+      composer.setPixelRatio(ratio); composer.setSize(width,height);
+      ground.size(width*ratio,height*ratio,level);
+      aura.uniforms.scale.value=height*ratio*.5;
+    }
     renderer.shadowMap.enabled=level>0; renderer.shadowMap.type=PCFShadowMap;
     renderer.shadowMap.needsUpdate=level>0;
     sun.castShadow=level>0;
-    const pixels = level===2?4096:2048;
-    if (pixels!==sun.shadow.mapSize.x) {
+    const pixels = (level===2?4096:2048)/(phone?2:1);
+    if (pixels!==sun.shadow.mapSize.x || (phone && !level && sun.shadow.map)) {
       sun.shadow.map?.dispose(); sun.shadow.map=null;
       sun.shadow.mapSize.set(pixels,pixels);
     }
   }
   resize(size.x,size.y);
+  function restore() {
+    // Three recreates its GL state and uploads retained CPU geometry and canvas textures on use.
+    // Restore the logical target regions before the first draw, including a reduced phone viewport.
+    renderer.shadowMap.needsUpdate=true;
+    resize(size.x,size.y);
+  }
+  renderer.domElement.addEventListener('webglcontextrestored',restore);
   const offSettings = game.onSettings(settings=>{
     if (quality===settings.quality) return;
     quality=settings.quality; resize(size.x,size.y);
@@ -254,6 +285,7 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
       view=next;
       if (phase!==next.phase) {
         phase=next.phase; fade=0; startNight=night; startMoot=moot;
+        phone?.pause();
       }
       if (next.seats!==seats) {
         seats=next.seats; chairRing.geometry.dispose(); chairRing.geometry=chairs(seats);
@@ -289,6 +321,7 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
       }
     },
     render(dt) {
+      if(phone?.sample(dt)) viewport(phone.ratio);
       seconds+=dt; fade+=dt;
       const t=MathUtils.smoothstep(fade,0,3);
       night=MathUtils.lerp(startNight,phase==='night'?1:0,t);
@@ -347,6 +380,7 @@ export const createWorld: CreateWorld = (game,scene,camera,renderer) => {
       ground.render(seconds,night); composer.render(dt);
     },
     dispose() {
+      renderer.domElement.removeEventListener('webglcontextrestored',restore);
       offEvent(); offSettings(); root.removeFromParent();
       scene.fog=initialFog; scene.background=initialBackground;
       ground.dispose(); first.dispose(); finish.dispose(); composer.dispose();

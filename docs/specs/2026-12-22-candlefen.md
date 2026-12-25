@@ -90,6 +90,9 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
 ## Interface
 
 - WASD and mouse, `E` interact, `F` lantern, `T` chat, `Esc` menu. All rebindable.
+- Phones and tablets: left thumb moves, right thumb looks, one action button names what is in reach. Designed for
+  landscape; portrait still works, because a phone with rotation locked never turns. Never show a key name on touch.
+- Phone and computer players share rooms and rules. Touch gets no aim help beyond the reach rules everyone has.
 - Minimal HUD: phase and time, oil, errand, residue carried. The world carries everything else.
 - First round teaches itself through short prompts in context. No manual needed.
 - Options: mouse sensitivity, field of view, head-bob off, reduced flicker, captions, text size, quality level.
@@ -97,7 +100,7 @@ Places: Moothouse (centre), Chandlery, Eel Smokehouse, Reed Loft, Peat Kiln, Fer
 
 ## Non-goals
 
-Accounts, public matchmaking, purchases, mobile touch controls, more than one map.
+Accounts, public matchmaking, purchases, a store app, more than one map.
 
 ## Acceptance
 
@@ -111,3 +114,6 @@ Accounts, public matchmaking, purchases, mobile touch controls, more than one ma
    the moot, vote and reach the end, with screenshots of each step.
 7. The playtester's report covers readability, navigation, dread, clarity of rules and any dull stretch.
    Blocking findings are fixed and retested.
+8. Using touch alone at 844x390 and 390x844, a player can join by link, finish an errand, vote, use the lantern,
+   chat with the keyboard open, die, fly as a wisp and reach the end. Speed, heat, sound and voice are confirmed on
+   a real iPhone, not by emulation.

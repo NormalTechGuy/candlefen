@@ -1,8 +1,9 @@
 import {
-  BackSide, Camera, FogExp2, Group, HalfFloatType, InstancedMesh, Matrix4, Mesh,
-  PlaneGeometry, ShaderMaterial, SphereGeometry, Vector3, WebGLRenderTarget,
+  BackSide, Camera, FogExp2, Group, InstancedMesh, Matrix4, Mesh,
+  PlaneGeometry, ShaderMaterial, SphereGeometry, Vector3, Vector4, WebGLRenderTarget,
 } from 'three';
-import type { Material, Scene, WebGLRenderer } from 'three';
+import type { Material, Scene, TextureDataType, WebGLRenderer } from 'three';
+import { region } from './resolution.ts';
 import { BOARDWALKS, LAMPS, PLACES } from '../../../shared/layout.ts';
 import { bark, Carving, cos, dice, sin, Skin, TAU } from './carve.ts';
 import type { P } from './carve.ts';
@@ -91,7 +92,7 @@ void main(){
 }`;
 
 export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRenderer, material:Material,
-                    glow:Glow[], lamps:Vector3[]) {
+                    glow:Glow[], lamps:Vector3[], touch:boolean, type:TextureDataType) {
   const time = {value:0};
   const fog = new FogExp2(0x739e99,.042);
   scene.fog = fog; scene.background = fog.color;
@@ -99,7 +100,7 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
   const patches = copse(material,glow);
   root.add(...patches);
   const sky = new Mesh(new SphereGeometry(98,32,16),new ShaderMaterial({
-    side:BackSide, depthWrite:false, uniforms,
+    side:BackSide, depthWrite:false, uniforms, precision:'highp',
     vertexShader:`varying vec3 vPos;
     void main(){
       vPos=(modelMatrix*vec4(position,1.)).xyz;
@@ -123,13 +124,16 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
   const mirror = new Camera(); mirror.matrixAutoUpdate=false;
   const reflect = new Matrix4().makeScale(1,-1,1).setPosition(0,2*waterLevel,0);
   const flip = new Matrix4().makeScale(1,-1,1);
-  const target = new WebGLRenderTarget(1,1,{type:HalfFloatType});
+  const target = new WebGLRenderTarget(1,1,{type});
+  const area=new Vector4();
   const project = new Matrix4();
   const water = new Mesh(new PlaneGeometry(252,252),new ShaderMaterial({
-    uniforms:{...uniforms,mirror:{value:target.texture},project:{value:project},lamps:{value:lamps},detail:{value:1}},
+    precision:'highp',defines:touch?{PHONE:1}:{},
+    uniforms:{...uniforms,mirror:{value:target.texture},project:{value:project},lamps:{value:lamps},detail:{value:1},area:{value:area}},
     vertexShader:vertex,fragmentShader:`
     uniform sampler2D mirror;
     uniform mat4 project;
+    uniform vec4 area;
     uniform vec3 air,lamps[${LAMPS.length}];
     uniform float time,night,density,detail;
     varying vec3 vPos;
@@ -145,7 +149,12 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
       vec4 q=project*vec4(vPos,1.);
       vec2 uv=q.xy/q.w*.5+.5;
       vec2 warp=vec2(.013*(b-.5),.054*ripple)*min(1.,22./d);
-      vec3 reflection=detail>0.?texture2D(mirror,clamp(uv+warp,.001,.999)).rgb:air*(.31+ripple*.47);
+      #ifdef PHONE
+        vec2 lookup=clamp((uv+warp)*area.xy,area.zw,area.xy-area.zw);
+      #else
+        vec2 lookup=clamp(uv+warp,.001,.999);
+      #endif
+      vec3 reflection=detail>0.?texture2D(mirror,lookup).rgb:air*(.31+ripple*.47);
       vec3 col=mix(air*vec3(.022,.071,.073),reflection*vec3(.53,.72,.71),.08+pow(angle,3.)*.67);
       col+=air*.26*smoothstep(.267,.49,ripple);
       for (int i=0;i<${LAMPS.length};i++) {
@@ -168,7 +177,7 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
   }));
   water.rotation.x=-Math.PI/2; water.position.y=waterLevel; root.add(water);
   const clouds = new InstancedMesh(new PlaneGeometry(1,1),new ShaderMaterial({
-    transparent:true,depthWrite:false,uniforms,vertexShader:`
+    transparent:true,depthWrite:false,uniforms,precision:'highp',vertexShader:`
       uniform float time; varying vec2 st; varying float fade;
       void main(){
         vec3 p=instanceMatrix[3].xyz;
@@ -207,6 +216,11 @@ export function fen(scene:Scene, root:Group, camera:Camera, renderer:WebGLRender
       target.setSize(Math.max(1,Math.floor(w*level*.24)),Math.max(1,Math.floor(h*level*.24)));
       clouds.count = [48,96,156][level]!;
       for (const mesh of patches) mesh.count = Math.floor(mesh.instanceMatrix.count*[.36,.71,1][level]!);
+    },
+    viewport(width:number,height:number) {
+      const w=Math.max(1,Math.floor(width*detail*.24)), h=Math.max(1,Math.floor(height*detail*.24));
+      region(target,w,h);
+      area.set(w/target.width,h/target.height,.5/target.width,.5/target.height);
     },
     render(seconds:number,night:number) {
       uniforms.night.value=night; time.value=seconds; uniforms.density.value=fog.density;

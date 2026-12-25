@@ -1,7 +1,7 @@
 import type { PerspectiveCamera } from 'three';
 import { EMBER_COST, EYE_HEIGHT, INPUT_DT } from '../../../shared/constants.ts';
 import type { MoveInput, View } from '../../../shared/protocol.ts';
-import type { Action, Focus, Game } from '../contracts.ts';
+import type { Action, Focus, Game, Pad } from '../contracts.ts';
 import { chooseFocus } from './focus.ts';
 import { Prediction } from './prediction.ts';
 
@@ -13,6 +13,10 @@ const approach = (speed: number, goal: number) => speed + Math.max(-acceleration
 export class Controller {
   private events = new AbortController();
   private keys = new Set<Action>();
+  private stickForward = 0;
+  private stickRight = 0;
+  private stickRun = false;
+  readonly pad: Pad;
   private prediction = new Prediction();
   private packet: MoveInput[] = [];
   private elapsed = 0;
@@ -30,19 +34,41 @@ export class Controller {
   private readonly handNear: number;
   focus: Focus = null;
 
-  constructor(private game: Pick<Game, 'view' | 'settings' | 'pointerLocked' | 'send'>,
+  constructor(private game: Pick<Game, 'view' | 'settings' | 'captured' | 'touch' | 'send'>,
     private camera: PerspectiveCamera, target: Window = window) {
     this.handNear = camera.near;
     const opts = { signal: this.events.signal };
     target.addEventListener('blur', this.release, opts);
     target.addEventListener('keydown', this.down, opts);
     target.addEventListener('keyup', this.up, opts);
-    target.addEventListener('mousemove', (event) => {
-      if (this.open || !game.pointerLocked) return;
-      const scale = 0.002 * game.settings.sensitivity;
-      this.yaw = (this.yaw - event.movementX * scale) % (Math.PI * 2);
-      this.pitch = Math.max(-1.52, Math.min(1.52, this.pitch - event.movementY * scale));
+    if (!game.touch) target.addEventListener('mousemove', event => {
+      if (!this.open && game.captured) this.turn(event.movementX, event.movementY, 0.002);
     }, opts);
+    this.pad = {
+      steer: (forward, right) => {
+        if (this.open || this.awaitingView || !game.view || !roaming(game.view)) return;
+        this.stickForward = forward;
+        this.stickRight = right;
+        this.stickRun = forward * forward + right * right > 0.9 ** 2;
+      },
+      turn: (dx, dy) => {
+        if (this.open || this.awaitingView || !game.captured) return;
+        this.turn(dx, dy, 2 * Math.PI / Math.max(target.innerWidth, target.innerHeight));
+      },
+      press: action => {
+        const view = game.view;
+        if (!this.open && !this.awaitingView && view && roaming(view)) this.press(action, view);
+      },
+      release: action => {
+        if (!this.open) this.lift(action);
+      },
+    };
+  }
+
+  private turn(dx: number, dy: number, radiansPerPixel: number): void {
+    const scale = radiansPerPixel * this.game.settings.sensitivity;
+    this.yaw = (this.yaw - dx * scale) % (Math.PI * 2);
+    this.pitch = Math.max(-1.52, Math.min(1.52, this.pitch - dy * scale));
   }
 
   setOpen(open: boolean): void {
@@ -52,6 +78,8 @@ export class Controller {
 
   release = (): void => {
     this.keys.clear();
+    this.stickForward = this.stickRight = 0;
+    this.stickRun = false;
     this.glideForward = this.glideRight = this.bank = 0;
     this.stopWorking();
   };
@@ -70,7 +98,11 @@ export class Controller {
     if (!action || action === 'chat' || action === 'role' || action === 'menu') return;
     if (view.phase === 'moot' && action === 'interact') return;
     event.preventDefault();
-    if (event.repeat || this.keys.has(action)) return;
+    if (!event.repeat) this.press(action, view);
+  };
+
+  private press(action: Action, view: View): void {
+    if (this.keys.has(action)) return;
     this.keys.add(action);
     const f = this.focus;
     if (view.self.status !== 'living') {
@@ -92,14 +124,16 @@ export class Controller {
       this.game.send({ t: 'errand', active: true });
     } else if (f?.kind === 'trace') this.game.send({ t: 'take-trace', id: f.id });
     else if (f?.kind === 'snuff') this.game.send({ t: 'snuff', target: f.target });
-  };
+  }
+
+  private lift(action: Action): void {
+    if (this.keys.delete(action) && action === 'interact') this.stopWorking();
+  }
 
   private up = (event: KeyboardEvent): void => {
     const bindings = this.game.settings.keys;
     for (const key of this.keys) {
-      if (event.code !== bindings[key]) continue;
-      this.keys.delete(key);
-      if (key === 'interact') this.stopWorking();
+      if (event.code === bindings[key]) this.lift(key);
     }
   };
 
@@ -142,8 +176,10 @@ export class Controller {
     const keys = this.keys;
     if (roaming(view)) {
       this.elapsed += dt;
-      const forward = Number(keys.has('forward')) - Number(keys.has('back'));
-      const right = Number(keys.has('right')) - Number(keys.has('left'));
+      const steering = this.stickForward !== 0 || this.stickRight !== 0;
+      const forward = steering ? this.stickForward : Number(keys.has('forward')) - Number(keys.has('back'));
+      const right = steering ? this.stickRight : Number(keys.has('right')) - Number(keys.has('left'));
+      const run = steering ? this.stickRun : keys.has('run');
       let distance = 0;
       while (this.elapsed >= INPUT_DT) {
         this.elapsed -= INPUT_DT;
@@ -154,7 +190,7 @@ export class Controller {
           this.glideRight = approach(this.glideRight, right);
           this.packet.push(sim.step(this.glideForward, this.glideRight, this.yaw, false));
         } else {
-          this.packet.push(sim.step(forward, right, this.yaw, keys.has('run')));
+          this.packet.push(sim.step(forward, right, this.yaw, run));
           distance += Math.hypot(sim.current.x - old.x, sim.current.z - old.z);
         }
         if (this.packet.length === 3) {

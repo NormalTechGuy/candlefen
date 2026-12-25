@@ -130,7 +130,7 @@ export function rebind(keys: Settings['keys'], action: Action, code: string) {
   return { ...keys, [action]: code };
 }
 
-export type Lesson = 'walk' | 'run' | 'residue' | 'errand' | 'trace' | 'moot' | 'show' | 'compare' |
+export type Lesson = 'turn' | 'walk' | 'run' | 'residue' | 'errand' | 'trace' | 'moot' | 'show' | 'compare' |
   'vote' | 'empty' | 'night' | 'shelter' | 'burn' | 'wisp' | 'ember';
 
 type LessonView = Pick<View, 'phase' | 'players' | 'litLamps' | 'embers' | 'shown'> & {
@@ -164,7 +164,7 @@ function seesEmber(view: LessonView, fov: number, aspect: number) {
 // The active lesson stays eligible until dismissed or no longer relevant. A newly
 // available, higher priority action can replace it without queuing stale advice.
 export function lessonFor(seen: ReadonlySet<Lesson>, view: LessonView, focus: Focus, voting: boolean,
-  fov: number, aspect: number): Lesson | null {
+  fov: number, aspect: number, page?: 'evidence' | 'vote'): Lesson | null {
   const { phase, self } = view;
   if (self.status !== 'living') {
     if (voting) return null;
@@ -174,8 +174,11 @@ export function lessonFor(seen: ReadonlySet<Lesson>, view: LessonView, focus: Fo
   }
   if (phase === 'moot') {
     if (!voting) return seen.has('moot') ? null : 'moot';
-    if (self.evidence.length && !seen.has('show')) return 'show';
-    if ((self.evidence.length || view.shown.length) && !seen.has('compare')) return 'compare';
+    if (page !== 'vote') {
+      if (self.evidence.length && !seen.has('show')) return 'show';
+      if ((self.evidence.length || view.shown.length) && !seen.has('compare')) return 'compare';
+      if (page === 'evidence') return null;
+    }
     if (!seen.has('vote')) return 'vote';
     return seen.has('empty') ? null : 'empty';
   }
@@ -194,8 +197,18 @@ export function lessonFor(seen: ReadonlySet<Lesson>, view: LessonView, focus: Fo
   return seen.has('walk') ? null : 'walk';
 }
 
-export function lessonText(lesson: Lesson, keys: Settings['keys']) {
+export function lessonText(lesson: Lesson, keys: Settings['keys'], touch = false) {
+  if (touch) {
+    switch (lesson) {
+      case 'walk': return 'Move with your left thumb. Look with your right.';
+      case 'run': return 'Push the stick fully to run. Follow the boardwalks.';
+      case 'errand': return 'Hold Work here. Fenfolk errands add wax at dawn.';
+      case 'moot': return 'Tap Evidence & vote to weigh the traces.';
+      case 'night': return 'Only ringed lamps and your own Lantern protect you.';
+    }
+  }
   switch (lesson) {
+    case 'turn': return 'Try turning your phone for a wider view.';
     case 'walk': return `Move with ${[keys.forward, keys.left, keys.back, keys.right].map(keyName).join(' ')}. Follow the compass to your errand.`;
     case 'run': return `Hold ${keyName(keys.run)} to run. Follow the boardwalks.`;
     case 'residue': return 'Places leave residue on you. A killer’s residue is left in the trace.';

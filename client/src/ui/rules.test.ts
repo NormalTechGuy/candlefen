@@ -140,6 +140,17 @@ function lessonView(): Parameters<typeof lessonFor>[1] {
   };
 }
 
+test('touch lessons name gestures and controls rather than the keyboard bindings', () => {
+  expect(lessonText('walk', keys, true)).toContain('Look with your right');
+  expect(lessonText('run', keys, true)).toContain('stick');
+  expect(lessonText('errand', keys, true)).toContain('Hold Work');
+  expect(lessonText('moot', keys, true)).toContain('Evidence & vote');
+  expect(lessonText('night', keys, true)).toContain('Lantern');
+  for (const tip of ['walk', 'run', 'errand', 'moot', 'night'] as const) {
+    expect(lessonText(tip, keys, true)).not.toMatch(/\b(?:W|A|S|D|E|F|Shift)\b/);
+  }
+});
+
 test('guidance follows movement, prioritises nearby traces and explains the first residue', () => {
   const view = lessonView();
   const seen = new Set<Lesson>();

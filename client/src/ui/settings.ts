@@ -51,7 +51,8 @@ export function preferences(game: Game, mic: HTMLElement, close: () => void) {
   const controls = el('div', 'controls');
   const feedback = status('settings-help');
   const sync: ((settings: Readonly<Settings>) => void)[] = [];
-  for (const [key, name, min, max, step] of sliders) {
+  for (const [key, label, min, max, step] of sliders) {
+    const name = game.touch && key === 'sensitivity' ? 'Look speed' : label;
     const line = el('label', 'slider');
     const range = el('input');
     const value = el('output');
@@ -87,7 +88,7 @@ export function preferences(game: Game, mic: HTMLElement, close: () => void) {
   function refresh() {
     for (const update of sync) update(game.settings);
   }
-  for (const action of actionList) {
+  if (!game.touch) for (const action of actionList) {
     const line = el('div', 'row', actions[action]);
     const bind = button('', () => {
       binding = binding === action ? null : action;
@@ -102,9 +103,12 @@ export function preferences(game: Game, mic: HTMLElement, close: () => void) {
     line.append(bind);
     controls.append(line);
   }
-  controls.append(el('p', 'muted', 'Select a key to rebind. Esc opens the menu.'));
   const body = el('div', 'columns');
-  body.append(fields, controls);
+  body.append(fields);
+  if (!game.touch) {
+    controls.append(el('p', 'muted', 'Select a key to rebind. Esc opens the menu.'));
+    body.append(controls);
+  }
   panel.append(header, feedback, body);
   refresh();
   return {

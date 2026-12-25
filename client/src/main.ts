@@ -34,37 +34,96 @@ function start(context: WebGL2RenderingContext): void {
   const actors = createActors(game, scene, camera);
   const audio = createAudio(game, camera);
   const ui = createUi(game, root);
-  const gesture = new AbortController();
-  function unlock(): void {
-    gesture.abort();
-    void audio.unlock();
-  }
-  window.addEventListener('pointerdown', unlock, { signal: gesture.signal, capture: true });
-  window.addEventListener('keydown', unlock, { signal: gesture.signal, capture: true });
-
-  function resize(): void {
-    const width = Math.max(1, innerWidth);
-    const height = Math.max(1, innerHeight);
-    camera.aspect = width / height;
-    camera.fov = game.settings.fov;
-    camera.updateProjectionMatrix();
-    // World sizes the renderer and post-processing targets together, including quality scaling.
-    world.resize(width, height);
-  }
-  const unsubscribe = game.onSettings(settings => {
-    if (settings.fov === camera.fov) return;
-    camera.fov = settings.fov;
-    camera.updateProjectionMatrix();
-  });
   const events = new AbortController();
   const opts = { signal: events.signal };
+  // Touch pointerdown is not a user activation in Safari. A later gesture
+  // also restores an audio context interrupted by a call or screen lock.
+  const unlock = () => { void audio.unlock(); };
+  for (const event of ['pointerup', 'click', 'keydown']) {
+    window.addEventListener(event, unlock, { ...opts, capture: true });
+  }
+
+  const viewport = game.touch ? window.visualViewport : null;
+  const halfAngle = Math.tan(55 * Math.PI / 360);
+  function project(): void {
+    const minimum = game.touch && camera.aspect < 1 ? Math.atan(halfAngle / camera.aspect) * 360 / Math.PI : 0;
+    camera.fov = Math.max(game.settings.fov, minimum);
+    camera.updateProjectionMatrix();
+  }
+  let width = 0;
+  let height = 0;
+  function resize(): void {
+    const w = Math.max(1, Math.round(viewport?.width ?? innerWidth));
+    let h = Math.max(1, Math.round(viewport?.height ?? innerHeight));
+    if (viewport) {
+      const active = document.activeElement;
+      const editing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable);
+      // Only the chat/editor follows the software keyboard. During rotation
+      // with a keyboard already up, Safari's layout viewport stays full height.
+      if (editing && w === width && h < height) return;
+      if (h < innerHeight * 0.78) h = innerHeight;
+    }
+    // A desktop window can keep its size but change pixel density when it moves to another monitor.
+    if (game.touch && width === w && height === h) return;
+    width = w;
+    height = h;
+    camera.aspect = width / height;
+    project();
+    world.resize(width, height);
+    if (game.touch) {
+      // The CSS box must stay put as well as the drawing buffer. Otherwise
+      // a browser that shrinks the layout viewport squashes the village.
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+    }
+  }
+  let fov = game.settings.fov;
+  const unsubscribe = game.onSettings(settings => {
+    if (settings.fov === fov) return;
+    fov = settings.fov;
+    project();
+  });
   window.addEventListener('resize', resize, opts);
+  viewport?.addEventListener('resize', resize, opts);
   resize();
 
   let last = 0;
   let orbit = 0;
   let frame = 0;
   let lost = false;
+  let playing = false;
+  let wake: WakeLockSentinel | null = null;
+  let requesting = false;
+  async function syncWake(): Promise<void> {
+    if (!playing || document.hidden || events.signal.aborted) {
+      if (wake && !wake.released) void wake.release();
+      wake = null;
+      return;
+    }
+    if (requesting || (wake && !wake.released)) return;
+    requesting = true;
+    try {
+      wake = await navigator.wakeLock.request('screen');
+    } catch {
+      // Power saving, permissions policy or a newly hidden tab may refuse.
+    } finally {
+      requesting = false;
+    }
+    if (wake && (!playing || document.hidden || events.signal.aborted)) {
+      void wake.release();
+      wake = null;
+    }
+  }
+  const watchPhase = game.touch && navigator.wakeLock && game.onMessage(msg => {
+    if (msg.t !== 'view' && msg.t !== 'error') return;
+    const phase = game.view?.phase;
+    const active = phase === 'day' || phase === 'moot' || phase === 'night';
+    if (playing === active) return;
+    playing = active;
+    void syncWake();
+  });
+  if (watchPhase) document.addEventListener('visibilitychange', syncWake, opts);
   function draw(now: number): void {
     const dt = last ? Math.max(0, Math.min((now - last) / 1000, 0.08)) : 0;
     last = now;
@@ -98,13 +157,17 @@ function start(context: WebGL2RenderingContext): void {
   canvas.addEventListener('webglcontextrestored', () => {
     lost = false;
     notice.hidden = true;
+    width = 0;
     resize();
     resume();
   }, opts);
   function dispose(): void {
     cancelAnimationFrame(frame);
     events.abort();
-    gesture.abort();
+    if (watchPhase) {
+      watchPhase();
+      void syncWake();
+    }
     unsubscribe();
     ui.dispose();
     audio.dispose();

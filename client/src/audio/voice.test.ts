@@ -1,7 +1,12 @@
 import { afterEach, expect, test, vi } from 'vitest';
+import { PerspectiveCamera } from 'three';
+import type { Game, Settings } from '../contracts.ts';
+import { createAudio } from './index.ts';
 import { VOICE_RANGE } from '../../../shared/constants.ts';
-import type { ClientMsg, Phase, PlayerView, Status, View } from '../../../shared/protocol.ts';
+import type { ClientMsg, Phase, PlayerView, ServerMsg, Status, View } from '../../../shared/protocol.ts';
 import { Voice, createVoice, route } from './voice.ts';
+
+vi.mock('./village.ts');
 
 function view(id = 'a', phase: Phase = 'day', self: Status = 'living', other: Status = 'living'): View {
   const player: PlayerView = {
@@ -215,6 +220,130 @@ test('a verdict cuts off a banished speaker before the night view, even during c
   b.voice.update(view('b', 'night', 'banished'));
   expect(vi.getTimerCount()).toBe(0);
   a.voice.leave(); b.voice.leave();
+});
+
+// Exercise the real settings, gesture, routing and media-element paths together.
+// The browser may interrupt a call without ending the WebRTC connection.
+test.each(['living', 'snuffed'] as const)('Safari interruption and mid-moot mic changes preserve the %s voice boundary', async status => {
+  vi.useFakeTimers();
+  vi.stubGlobal('document', new EventTarget());
+  const living = status === 'living';
+  const snapshot = view('a', 'moot', status, living ? 'banished' : 'living');
+  const session = { type: 'auto' };
+  const tracks: { stop: () => void; onended?: () => void }[] = [];
+  const getUserMedia = vi.fn(async () => {
+    const track = { stop: vi.fn() };
+    tracks.push(track);
+    return { getTracks: () => [track], getAudioTracks: () => [track] };
+  });
+  const userActivation = { isActive: false };
+  vi.stubGlobal('navigator', { audioSession: session, mediaDevices: { getUserMedia }, userActivation });
+  const peers: Peer[] = [];
+  vi.stubGlobal('RTCPeerConnection', class extends Peer {
+    constructor() { super(); peers.push(this); }
+  });
+  vi.stubGlobal('MediaStream', class { constructor(readonly tracks: MediaStreamTrack[]) {} });
+  const play = vi.fn(async () => {}).mockRejectedValueOnce(new DOMException('Gesture needed', 'NotAllowedError'));
+  const elements: { muted: boolean; srcObject: unknown; onpause?: () => void }[] = [];
+  vi.stubGlobal('Audio', class {
+    muted = false;
+    srcObject = null;
+    play = play;
+    pause = vi.fn();
+    constructor() { elements.push(this); }
+  });
+
+  const param = { value: 0, setValueAtTime: vi.fn(), setTargetAtTime: vi.fn(), cancelScheduledValues: vi.fn(), linearRampToValueAtTime: vi.fn() };
+  const node = () => ({
+    context: context, gain: param, frequency: param, Q: param, pan: param, delayTime: param, threshold: param,
+    knee: param, ratio: param, attack: param, release: param, disconnect: vi.fn(), connect: (out: AudioNode) => out,
+  });
+  const context = {
+    state: 'running', currentTime: 0, sampleRate: 48000, onstatechange: null as (() => void) | null,
+    resume: vi.fn(async () => { context.state = 'running'; }), close: vi.fn(),
+    createGain: node, createAnalyser: node, createStereoPanner: node, createDelay: node, createBiquadFilter: node,
+    createDynamicsCompressor: node, createWaveShaper: node, createPanner: node, createMediaStreamSource: vi.fn(node),
+  };
+  vi.stubGlobal('AudioContext', class { constructor() { return context; } });
+  const sent: Packet[] = [];
+  let receive!: (msg: ServerMsg) => void, configure!: (s: Settings) => void;
+  const settings = { master: 1, voice: 1, microphone: false } as Settings;
+  const game = {
+    settings, view: snapshot,
+    onConnection(fn: (s: string) => void) { fn('open'); return vi.fn(); },
+    onMessage(fn: typeof receive) { receive = fn; return vi.fn(); },
+    onSettings(fn: typeof configure) { configure = fn; return vi.fn(); },
+    updateSettings(patch: Partial<Settings>) { Object.assign(settings, patch); configure(settings); },
+    send(msg: ClientMsg) { if (msg.t === 'rtc') sent.push(msg.data as Packet); },
+  };
+  const audio = createAudio(game as unknown as Game, new PerspectiveCamera());
+  try {
+    await audio.unlock();
+    expect(session.type).toBe('playback');
+    game.updateSettings({ microphone: true });
+    expect(getUserMedia).toHaveBeenCalledOnce(); // Still on the tap's stack.
+    expect(session.type).toBe('play-and-record');
+    await vi.advanceTimersByTimeAsync(0);
+    const reply = sent.at(-1)!.key;
+    receive({ t: 'rtc', from: 'b', data: { kind: 'ready', key: 'other', reply, sending: !living } });
+    const pc = peers[0]!;
+    const incoming = { kind: 'audio', stop: vi.fn() };
+    pc.ontrack!({ track: incoming });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(play).toHaveBeenCalledTimes(living ? 0 : 1);
+
+    context.state = 'interrupted';
+    context.resume.mockRejectedValueOnce(new DOMException('Not yet', 'NotAllowedError'));
+    await Promise.all([audio.unlock(), audio.unlock()]);
+    expect(context.resume).toHaveBeenCalledOnce();
+    await audio.unlock();
+    expect(context.state).toBe('running');
+    await audio.unlock();
+    expect(context.resume).toHaveBeenCalledTimes(2);
+    expect(play).toHaveBeenCalledTimes(living ? 0 : 2);
+    expect(context.createMediaStreamSource).toHaveBeenCalledTimes(living ? 0 : 1);
+    if (!living) {
+      expect(elements[0]!.muted).toBe(true);
+      expect(elements[0]!.srcObject).toBeInstanceOf(MediaStream);
+      elements[0]!.onpause!();
+      await audio.unlock();
+      expect(play).toHaveBeenCalledTimes(3);
+    }
+
+    game.updateSettings({ microphone: false });
+    expect(tracks[0]!.stop).toHaveBeenCalledOnce();
+    expect(session.type).toBe('playback');
+    // Delayed route interruption without activation. A pending browser promise
+    // must not block the next trusted tap from restarting the same graph.
+    context.resume.mockResolvedValueOnce(undefined);
+    context.state = 'suspended';
+    context.sampleRate = 44100;
+    context.onstatechange!();
+    expect(context.resume).toHaveBeenCalledTimes(3);
+    userActivation.isActive = true;
+    await audio.unlock();
+    expect(context.state).toBe('running');
+    game.updateSettings({ microphone: true });
+    await vi.advanceTimersByTimeAsync(0);
+    if (living) {
+      pc.ontrack!({ track: incoming });
+      expect(elements).toEqual([]);
+    } else {
+      expect(sent.filter(p => p.kind === 'ready').every(p => p.sending === false)).toBe(true);
+      expect(pc.close).not.toHaveBeenCalled();
+      expect(pc.addTrack).not.toHaveBeenCalled();
+      expect(pc.addTransceiver).not.toHaveBeenCalled();
+      expect(incoming.stop).not.toHaveBeenCalled();
+    }
+    tracks[1]!.onended!();
+    expect(game.settings.microphone).toBe(false);
+    expect(session.type).toBe('playback');
+  } finally {
+    audio.dispose();
+  }
+  expect(session.type).toBe('auto');
+  expect(context.close).toHaveBeenCalledOnce();
+  if (!living) expect(elements[0]!.srcObject).toBeNull();
 });
 
 test('simultaneous offers: only the polite end rolls back; the other ignores colliding ICE', async () => {

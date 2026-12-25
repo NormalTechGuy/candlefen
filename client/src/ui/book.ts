@@ -110,7 +110,16 @@ export function lobby(game: Game, code: string, mic: HTMLElement, openSettings: 
   const backup = field('Invitation link', link.href.length, '');
   backup.readOnly = true;
   backup.hidden = true;
-  const copy = button('Copy link', async () => {
+  const share = game.touch && typeof navigator.share === 'function';
+  const copy = button(share ? 'Share link' : 'Copy link', async () => {
+    if (share) {
+      try {
+        await navigator.share({ title: 'Candlefen', url: link.href });
+        return;
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+      }
+    }
     try {
       await navigator.clipboard.writeText(link.href);
       copied.textContent = 'Link copied.';
@@ -131,11 +140,15 @@ export function lobby(game: Game, code: string, mic: HTMLElement, openSettings: 
   line.append(seats, summary);
   const start = button('Start round', () => game.send({ t: 'start' }), 'primary', 'candle');
   const wait = el('p', 'muted');
-  sheet.append(el('div', 'eyebrow', 'Room code'), heading);
+  const guests = game.touch ? el('div', 'guests') : sheet;
+  const setup = game.touch ? el('div', 'setup') : sheet;
+  if (game.touch) sheet.append(guests, setup);
+  guests.append(el('div', 'eyebrow', 'Room code'), heading);
   if (['localhost', '127.0.0.1', '[::1]'].includes(link.hostname)) {
-    sheet.append(el('p', 'muted', 'This link only works on this computer. Open the network address shown where you started the game, then copy the link there.'));
+    guests.append(el('p', 'muted', 'This link only works on this computer. Open the network address shown where you started the game, then copy the link there.'));
   }
-  sheet.append(copied, backup, people, line, mic, start, wait,
+  guests.append(copied, backup, people);
+  setup.append(line, mic, start, wait,
     button('Settings', openSettings, 'quiet', 'settings'));
   let previous: View | undefined;
   return {

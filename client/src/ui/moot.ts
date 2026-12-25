@@ -20,7 +20,7 @@ function sameRoll(previous: View, view: View) {
   });
 }
 
-export function moot(game: Game, look: () => void) {
+export function moot(game: Game, look: () => void, changeTab: () => void) {
   const panel = el('div', 'moot');
   const book = el('section', 'plank ledger');
   const publicBook = el('div', 'traces');
@@ -34,7 +34,23 @@ export function moot(game: Game, look: () => void) {
   const heading = el('h3');
   voting.append(heading, rule, votes);
   const lookButton = button('Look around', look, 'look');
-  panel.append(book, voting, lookButton);
+  let page: 'evidence' | 'vote' | undefined;
+  if (game.touch) {
+    const tabs = el('nav', 'tabs');
+    const evidence = button('Evidence', () => select('evidence'));
+    const vote = button('Vote', () => select('vote'));
+    function select(tab: 'evidence' | 'vote') {
+      page = tab;
+      book.hidden = tab !== 'evidence';
+      voting.hidden = tab !== 'vote';
+      evidence.setAttribute('aria-pressed', String(!book.hidden));
+      vote.setAttribute('aria-pressed', String(!voting.hidden));
+    }
+    tabs.append(evidence, vote, lookButton);
+    tabs.addEventListener('click', changeTab);
+    panel.append(tabs, book, voting);
+    select('evidence');
+  } else panel.append(book, voting, lookButton);
   let previous: View | undefined;
   const buttons = new Map<string, HTMLButtonElement>();
   function update(view: View) {
@@ -103,5 +119,5 @@ export function moot(game: Game, look: () => void) {
     }
     previous = view;
   }
-  return { panel, lookButton, update };
+  return { panel, lookButton, update, get page() { return page; } };
 }

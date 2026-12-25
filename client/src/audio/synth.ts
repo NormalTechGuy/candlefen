@@ -137,6 +137,9 @@ export class Synth {
     this.tone(out, t, heel * 1.35 * detune, heel * 0.74, 0.124 * weight, 0.24);
     this.tone(out, t + 0.002, board * detune, board * 0.91, 0.058 * weight, 0.145);
     this.air(out, t, 620, 0.85, 0.44 * weight, 0.098);
+    // A short wood partial keeps the heel distinct from the later scrape
+    // when a small speaker loses both the heel and the plank fundamental.
+    this.tone(out, t + 0.003, (490 + board) * detune, 460 + board, 0.025 * weight, 0.095);
     this.air(out, toe, scrape * detune, 1.08, running ? 0.29 : 0.19, tail, 0.013);
     this.tone(out, toe, heel * 1.5, heel, 0.047 * weight, 0.14);
     if (place === 'ferry' || place === 'smokehouse') this.tone(out, toe, 410, 950, 0.018, 0.08);
@@ -204,7 +207,7 @@ export class Synth {
       }
       case 'lamp-out':
         this.air(out, t, 1580, 1.5, 0.124, 0.81, 0.135);
-        this.air(out, t + 0.11, 550, 2.2, 0.176, 0.92, 0.14);
+        this.air(out, t + 0.11, 740, 2.2, 0.176, 0.92, 0.14);
         this.tone(out, t + 0.08, 246, 113, 0.012, 0.72, 0.088);
         break;
       case 'lamp-in':
@@ -220,13 +223,13 @@ export class Synth {
       case 'culprit':
         this.air(out, t, 412, 1.2, 0.235, 0.78, 0.13);
         this.air(out, t + 0.041, 894, 2.7, 0.156, 0.61, 0.156);
-        this.tone(out, t + 0.55, 472, 1205, 0.035, 0.168, 0.007);
+        this.tone(out, t + 0.55, 594, 1205, 0.039, 0.168, 0.007);
         this.tone(out, t + 0.573, 837, 1083, 0.014, 0.21);
         break;
       case 'gather':
         this.tone(out, t, 294.5, 293.6, 0.06, 3.3, 0.014);
         this.tone(out, t, 414, 413, 0.023, 2.52, 0.012);
-        this.tone(out, t, 616, 615, 0.016, 1.92, 0.01);
+        this.tone(out, t, 616, 615, 0.023, 1.92, 0.01);
         this.air(out, t, 890, 1.1, 0.113, 0.14);
         break;
       case 'low':
@@ -253,7 +256,7 @@ export class Synth {
       case 'bell':
         this.air(out, t, 990, 1, 0.48, 0.181);
         for (const [ratio, peak, length] of [[1, 0.13, 4.9], [2.006, 0.076, 4], [2.82, 0.052, 3.8],
-          [4.19, 0.051, 2.4], [5.52, 0.027, 1.94], [8.25, 0.022, 0.84]] as const) {
+          [4.19, 0.056, 2.4], [5.52, 0.031, 1.94], [8.25, 0.022, 0.84]] as const) {
           this.tone(out, t, 147 * ratio, 146.8 * ratio, peak, length, 0.009);
         }
         break;

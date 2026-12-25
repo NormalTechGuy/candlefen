@@ -3,10 +3,11 @@ import { expect, test } from 'vitest';
 import { EMBER_COST, INPUT_DT, PLAYER_RADIUS, RUN_SPEED, WALK_SPEED } from '../../../shared/constants.ts';
 import { DOOR_WIDTH, LAMPS, PLACES, seatPosition, stepMove } from '../../../shared/layout.ts';
 import type { ClientMsg, View } from '../../../shared/protocol.ts';
+import { CameraCapture } from './capture.ts';
 import { Controller } from './controller.ts';
 import { chooseFocus } from './focus.ts';
 import { Prediction } from './prediction.ts';
-import { validateSettings } from './settings.ts';
+import { initialSettings, validateSettings } from './settings.ts';
 
 const station = PLACES.find(p => p.id === 'chandlery')!.station!;
 const eye = { x: station.x, y: 1.62, z: station.z + 1.5 };
@@ -279,12 +280,12 @@ test('settings clamp finite numbers, reject malformed fields and preserve valid 
   expect(validateSettings({ keys: { forward: 'w' } }, saved).keys.forward).toBe('KeyW');
 });
 
-function controls() {
-  const target = new EventTarget();
+function controls(touch = false) {
+  const target = Object.assign(new EventTarget(), { innerWidth: 844, innerHeight: 390 });
   const view = day();
   const settings = validateSettings({ keys: { forward: 'ArrowUp' } });
   const messages: ClientMsg[] = [];
-  const game = { view, settings, pointerLocked: true, send: (msg: ClientMsg) => messages.push(msg) };
+  const game = { view, settings, captured: true, touch, send: (msg: ClientMsg) => messages.push(msg) };
   const camera = new PerspectiveCamera();
   const controller = new Controller(game, camera, target as Window);
   controller.accept(view, null);
@@ -293,6 +294,118 @@ function controls() {
   const press = (code: string) => target.dispatchEvent(Object.assign(new Event('keydown'), { code }));
   return { messages, view, controller, target, press, camera, settings };
 }
+
+test('touch capture needs no pointer lock and opening the interface gives the camera back', async () => {
+  const control = new CameraCapture(null);
+  expect(control.captured).toBe(false);
+  expect(await control.capture()).toBe(true);
+  expect(control.captured).toBe(true);
+  control.release();
+  expect(control.captured).toBe(false);
+});
+
+test('a saved quality wins over the first-visit touch default', () => {
+  expect(initialSettings(true, null).quality).toBe('low');
+  expect(initialSettings(false, null).quality).toBe('high');
+  expect(initialSettings(true, { quality: 'medium' }).quality).toBe('medium');
+  expect(initialSettings(true, { quality: 'bad' }).quality).toBe('low');
+});
+
+test('the thumbstick preserves partial speed, runs above 90% tilt and clamps diagonal speed', () => {
+  const { controller, messages, view, camera } = controls(true);
+  const { pad } = controller;
+  pad.steer(0.5, 0);
+  controller.update(INPUT_DT * 3, view);
+  expect(camera.position.z).toBeCloseTo(eye.z - WALK_SPEED * INPUT_DT);
+  pad.steer(0, 0.9);
+  controller.update(INPUT_DT * 3, view);
+  pad.steer(0.7, 0.6);
+  controller.update(INPUT_DT * 3, view);
+  pad.steer(1, 1);
+  controller.update(INPUT_DT * 3, view);
+  const moves = messages.filter(msg => msg.t === 'move');
+  expect(moves[0]!.inputs[0]).toMatchObject({ forward: 0.5, right: 0, run: false });
+  expect(moves[1]!.inputs[0]).toMatchObject({ forward: 0, right: 0.9, run: false });
+  expect(moves[2]!.inputs[0]).toMatchObject({ forward: 0.7, right: 0.6, run: true });
+  const delta = stepMove({ x: 0, z: 4 }, moves[3]!.inputs[0]!, false);
+  expect(Math.hypot(delta.x, delta.z - 4)).toBeCloseTo(RUN_SPEED * INPUT_DT);
+  controller.dispose();
+});
+
+test('opening the menu releases all pad actions and ignores steer, turn and press until closed', () => {
+  const { controller, messages, view, camera } = controls(true);
+  const { pad } = controller;
+  pad.press('interact');
+  pad.steer(1, 0);
+  pad.turn(422, 0);
+  controller.setOpen(true);
+  pad.steer(0, 1);
+  pad.turn(300, 0);
+  pad.press('interact');
+  controller.setOpen(false);
+  controller.update(INPUT_DT * 3, view);
+  expect(camera.rotation.y).toBeCloseTo(-Math.PI);
+  expect(camera.position.z).toBeCloseTo(eye.z, 10);
+  expect(messages.slice(0, 2)).toEqual([{ t: 'errand', active: true }, { t: 'errand', active: false }]);
+  expect(messages[2]).toMatchObject({ t: 'move', inputs: Array(3).fill({ forward: 0, right: 0, run: false }) });
+  controller.dispose();
+});
+
+test.each(['blur', 'disconnect', 'phase'])('%s clears held thumbstick and action state', cause => {
+  const { controller, view, messages, target } = controls(true);
+  controller.pad.press('interact');
+  controller.pad.steer(1, 0);
+  if (cause === 'blur') target.dispatchEvent(new Event('blur'));
+  else {
+    if (cause === 'disconnect') controller.disconnected();
+    else controller.accept({ ...view, phase: 'moot' }, view);
+    controller.accept(view, { ...view, phase: 'moot' });
+  }
+  controller.update(INPUT_DT * 3, view);
+  controller.pad.press('interact');
+  expect(messages[1]).toEqual({ t: 'errand', active: false });
+  expect(messages[2]).toMatchObject({ t: 'move', inputs: Array(3).fill({ forward: 0, right: 0, run: false }) });
+  expect(messages[3]).toEqual({ t: 'errand', active: true });
+  controller.dispose();
+});
+
+test('a held action button keeps working and needs a fresh press to pick up a trace', () => {
+  const { controller, messages, view } = controls(true);
+  const { pad } = controller;
+  pad.press('interact');
+  view.traces = [{ ...station, z: eye.z, id: 'cord', taken: false, residue: 'beeswax', heading: 0 }];
+  controller.update(0, view);
+  pad.press('interact');
+  expect(controller.focus).toEqual({ kind: 'errand' });
+  expect(messages).toEqual([{ t: 'errand', active: true }]);
+  pad.release('interact');
+  controller.update(0, view);
+  pad.press('interact');
+  expect(messages.slice(1)).toEqual([{ t: 'errand', active: false }, { t: 'take-trace', id: 'cord' }]);
+  controller.dispose();
+});
+
+test('the wisp pad flickers lit lamps and breathes on both lamp states', () => {
+  const { controller, messages, view } = controls(true);
+  const lamp = LAMPS[0]!;
+  view.phase = 'night';
+  Object.assign(view.self, { status: 'snuffed', x: lamp.x, z: lamp.z + 1, breathsLeft: 2, embers: EMBER_COST * 2 });
+  controller.accept(view, null);
+  const { pad } = controller;
+  controller.update(0, view);
+  pad.press('lantern');
+  pad.release('lantern');
+  view.litLamps = [lamp.id];
+  controller.update(0, view);
+  pad.press('interact');
+  pad.press('lantern');
+  expect(messages).toEqual([
+    { t: 'breathe', kind: 'kindle', lamp: lamp.id },
+    { t: 'flicker', lamp: lamp.id },
+    { t: 'breathe', kind: 'draw', lamp: lamp.id },
+  ]);
+  controller.dispose();
+});
 
 test('blur releases a held errand, rebound movement and run even if no keyup arrives', () => {
   const { messages, view, controller, target, press } = controls();

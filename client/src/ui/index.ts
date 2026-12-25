@@ -11,6 +11,7 @@ import type { Lesson } from './rules.ts';
 import { microphone, preferences } from './settings.ts';
 import type { Preferences } from './settings.ts';
 import './style.css';
+import { touchControls } from './touch.ts';
 
 type Dialog = 'settings' | 'menu' | 'chat' | 'enter' | 'refused' | null;
 const errors = {
@@ -31,11 +32,14 @@ export const createUi: CreateUi = (game, root) => {
   const notice = status('notice ink');
   const guide = el('div', 'guide ink');
   const role = el('div', 'role-veil');
-  const display = hud(game);
-  const conversation = chat(game, () => open('chat'), resume);
-  const ballot = moot(game, toggleMoot);
   const listeners = new AbortController();
   const { signal } = listeners;
+  const hands = game.touch ? touchControls(game, {
+    menu: () => open('menu'), chat: () => open('chat'), moot: toggleMoot, role: reveal,
+  }, signal) : null;
+  const display = hud(game, hands?.update);
+  const conversation = chat(game, () => open('chat'), resume);
+  const ballot = moot(game, toggleMoot, teach);
   const invite = new URLSearchParams(location.search).get('room') ?? root.dataset.room ?? '';
   let code = invite.trim().toUpperCase();
   const home = title(game, () => open('settings'), code);
@@ -70,6 +74,25 @@ export const createUi: CreateUi = (game, root) => {
   const history: string[] = [];
   let toastTimer = 0, guideTimer = 0, roleTimer = 0, noteTimer = 0, captionTimer = 0, frame = 0;
   stage.append(home.page);
+  if (hands) {
+    ui.classList.add('touch');
+    ui.append(hands.layer);
+    role.onclick = () => { if (showRole && !held) resume(); };
+    const viewport = window.visualViewport;
+    if (viewport) {
+      const fitKeyboard = () => {
+        ui.style.setProperty('--visible-top', `${viewport.offsetTop}px`);
+        ui.style.setProperty('--visible-height', `${viewport.height}px`);
+        if (dialog === 'chat') conversation.scrollToEnd();
+        else if (home.page.contains(document.activeElement)) {
+          document.activeElement?.scrollIntoView({ block: 'nearest' });
+        }
+      };
+      viewport.addEventListener('resize', fitKeyboard, { signal });
+      viewport.addEventListener('scroll', fitKeyboard, { signal });
+      fitKeyboard();
+    }
+  }
   ui.append(stage, display.layer, ballot.panel, notice, guide, conversation.box, veil, role, alert);
   root.append(ui);
 
@@ -153,7 +176,8 @@ export const createUi: CreateUi = (game, root) => {
   function teach() {
     if (!view || !active() || dialog || lost || showRole || held) return;
     if (!teaching && !(view.phase === 'night' && view.self.status === 'living' && view.self.side === 'fen')) return;
-    const next = lessonFor(seen, view, game.focus, vote, game.settings.fov, innerWidth / innerHeight);
+    const turn = hands && teaching && !vote && !seen.has('turn') && innerHeight > innerWidth;
+    const next = turn ? 'turn' : lessonFor(seen, view, game.focus, vote, game.settings.fov, innerWidth / innerHeight, ballot.page);
     if (next === guideId) return;
     dismiss();
     if (!next) return;
@@ -161,9 +185,16 @@ export const createUi: CreateUi = (game, root) => {
       try { localStorage.setItem(safetyStorage, next); } catch { /* The session still tracks seen lessons. */ }
     }
     guideId = next;
-    guide.append(el('span', '', lessonText(next, game.settings.keys)), el('kbd', '', '⌫'));
-    guide.title = 'Backspace to dismiss';
-    guideTimer = window.setTimeout(dismiss, vote ? 5200 : 8500);
+    guide.append(el('span', '', lessonText(next, game.settings.keys, game.touch)));
+    if (hands) {
+      const close = button('', dismiss, 'dismiss', 'close');
+      close.setAttribute('aria-label', 'Dismiss tip');
+      guide.append(close);
+    } else {
+      guide.append(el('kbd', '', '⌫'));
+      guide.title = 'Backspace to dismiss';
+    }
+    guideTimer = window.setTimeout(dismiss, turn ? 3300 : vote ? 5200 : 8500);
   }
 
   function render() {
@@ -174,8 +205,17 @@ export const createUi: CreateUi = (game, root) => {
       if (open) {
         attempt++;
         cancelAnimationFrame(frame);
+        hands?.release();
       } else frame = requestAnimationFrame(checkFocus);
       game.setInterfaceOpen(open);
+    }
+    if (hands) {
+      hands.layer.hidden = open;
+      const panelChat = vote && dialog !== 'chat';
+      if (panelChat && conversation.box.parentElement !== ballot.panel) ballot.panel.append(conversation.box);
+      if (!panelChat && conversation.box.parentElement !== ui) ui.insertBefore(conversation.box, veil);
+      if (vote && guide.parentElement !== ballot.panel) ballot.panel.append(guide);
+      if (!vote && guide.parentElement !== ui) ui.insertBefore(guide, conversation.box);
     }
     const blocking = lost || Boolean(dialog && dialog !== 'chat');
     const returning = dialog === 'enter' || dialog === 'refused';
@@ -200,7 +240,7 @@ export const createUi: CreateUi = (game, root) => {
 
   function look() {
     const id = ++attempt;
-    void game.capturePointer().then(ok => {
+    void game.capture().then(ok => {
       if (id === attempt && !ok && !signal.aborted) open('refused');
     });
   }
@@ -226,10 +266,12 @@ export const createUi: CreateUi = (game, root) => {
     if (!vote) return resume();
     dialog = null;
     ballot.update(view);
-    ballot.lookButton.textContent = `${keyName(game.settings.keys.interact)} · ${view.self.status === 'living' ? 'Look around' : 'Return to flying'}`;
+    const living = view.self.status === 'living';
+    ballot.lookButton.textContent = hands ? living ? 'Look' : 'Fly' :
+      `${keyName(game.settings.keys.interact)} · ${living ? 'Look around' : 'Return to flying'}`;
     render();
     const first = ballot.panel.querySelector<HTMLButtonElement>('button:not([aria-disabled="true"])');
-    first?.focus({ preventScroll: true });
+    if (!hands) first?.focus({ preventScroll: true });
   }
 
   function open(next: Exclude<Dialog, null>) {
@@ -256,7 +298,8 @@ export const createUi: CreateUi = (game, root) => {
       leave.href = location.pathname;
       menu.append(el('h2', '', 'Menu'), el('div', 'muted', `Room ${code} · Time still passes`), focus,
         button('Settings', () => open('settings'), '', 'settings'),
-        el('p', 'muted', `${keyName(keys.interact)} Interact · ${keyName(keys.lantern)} Lantern · ${keyName(keys.chat)} Chat · Hold ${keyName(keys.role)} for your side`), leave);
+        el('p', 'muted', hands ? 'Move on the left, look on the right. Hold Side to see your side.' :
+          `${keyName(keys.interact)} Interact · ${keyName(keys.lantern)} Lantern · ${keyName(keys.chat)} Chat · Hold ${keyName(keys.role)} for your side`), leave);
       veil.append(menu);
     } else {
       const prompt = el('div', 'enter ink');
@@ -312,11 +355,14 @@ export const createUi: CreateUi = (game, root) => {
         conversation.startRound(next.round);
         open('enter');
         if (next.self.side && next.self.status === 'living') {
-          role.replaceChildren(roleCard(next, game.settings.keys.role));
+          const card = roleCard(next, hands ? null : game.settings.keys.role);
+          if (hands) card.append(el('strong', '', 'Tap to enter'));
+          role.replaceChildren(card);
           showRole = true;
           roleTimer = window.setTimeout(() => { showRole = false; render(); }, 4700);
         }
-      } else if (!dialog && !game.pointerLocked && interfaceOpen) {
+      } else if (!dialog && !game.captured && interfaceOpen) {
+        if (hands) return resume();
         open('enter');
       }
       if (book) stage.append(book.page);
@@ -354,13 +400,7 @@ export const createUi: CreateUi = (game, root) => {
       else if (dialog && dialog !== 'enter' && dialog !== 'refused') action = resume;
       else action = () => open(active() ? 'menu' : 'settings');
     } else if ((!dialog || dialog === 'enter') && active() && code === keys.role) {
-      action = () => {
-        if (view?.self.side) {
-          role.replaceChildren(roleCard(view, keys.role));
-          held = true;
-          render();
-        }
-      };
+      action = () => reveal(true);
     } else if (dialog === 'enter' || dialog === 'refused') {
       // A movement key is a user gesture too, so walking on also recaptures the pointer.
       if (code === 'Enter' || code === 'Space' ||
@@ -376,6 +416,14 @@ export const createUi: CreateUi = (game, root) => {
     if (!event.repeat) action();
   }
 
+  function reveal(on: boolean) {
+    if (!on) return conceal();
+    if (!view?.self.side) return;
+    role.replaceChildren(roleCard(view, game.touch ? null : game.settings.keys.role));
+    held = true;
+    render();
+  }
+
   function conceal() {
     if (!held && !showRole) return;
     held = showRole = false;
@@ -385,8 +433,8 @@ export const createUi: CreateUi = (game, root) => {
   window.addEventListener('keyup', event => { if (event.code === game.settings.keys.role) conceal(); }, { signal });
   window.addEventListener('blur', conceal, { signal });
   document.addEventListener('visibilitychange', () => { if (document.hidden) conceal(); }, { signal });
-  document.addEventListener('pointerlockchange', () => {
-    if (!interfaceOpen && !game.pointerLocked && !document.pointerLockElement && active()) open('menu');
+  if (!game.touch) document.addEventListener('pointerlockchange', () => {
+    if (!interfaceOpen && !game.captured && !document.pointerLockElement && active()) open('menu');
   }, { signal });
   const stopSettings = game.onSettings(s => {
     if (window.isSecureContext && !s.microphone && micWanted) {

@@ -7,7 +7,7 @@ import { el, status } from './dom.ts';
 import { bearing, bellText, dawnHint, destination, fading, huntText, keyName, lampActions, pickupText, places, safety, sideName, wispHint } from './rules.ts';
 import type { SearchState } from './rules.ts';
 
-export function roleCard(view: View, key: string) {
+export function roleCard(view: View, key: string | null) {
   const hollow = view.self.side === 'hollow';
   const panel = el('section', `role ${hollow ? 'hollow' : 'fen'}`);
   panel.setAttribute('role', 'status');
@@ -18,7 +18,7 @@ export function roleCard(view: View, key: string) {
     const partners = view.players.filter(p => p.side === 'hollow' && p.id !== view.self.id);
     panel.append(el('p', 'partners', partners.length ? `With you: ${partners.map(p => p.name).join(' · ')}` : 'You hunt alone.'));
   }
-  panel.append(el('p', 'muted', `Hold ${keyName(key)} to look again`));
+  panel.append(el('p', 'muted', key ? `Hold ${keyName(key)} to look again` : 'Hold Side to look again'));
   return panel;
 }
 
@@ -26,7 +26,7 @@ function text(node: HTMLElement, value: string) {
   if (node.textContent !== value) node.textContent = value;
 }
 
-export function hud(game: Game) {
+export function hud(game: Game, touch?: (view: View) => void) {
   const layer = el('div', 'hud');
   const clock = el('div', 'clock ink');
   const phase = el('h3');
@@ -67,6 +67,7 @@ export function hud(game: Game) {
   const timeStack = el('div', 'time-stack');
   timeStack.append(clock, search);
   layer.append(timeStack, taskStack, lamp, bag, cross, prompt, commands, caption);
+  if (game.touch) timeStack.append(bag);
   let last: View | undefined;
   let lastHeading = '';
   let lastPhase = '';
@@ -80,7 +81,7 @@ export function hud(game: Game) {
   let lampLit = false;
   const flickering: string[] = [];
   let flickerUntil = 0;
-  function focus() {
+  function focus(refresh = false) {
     if (!looking || !last) return;
     const f = game.focus;
     const { self } = last;
@@ -89,12 +90,14 @@ export function hud(game: Game) {
     const kind = last.phase === 'moot' ? 'moot' : f?.kind === 'trace' && f.id === taken
       ? 'searched' : f?.kind ?? (taken ? 'searched' : undefined);
     const lit = f?.kind === 'lamp' && f.lit;
-    if (lastKind === kind && reportedTaken === taken && lampLit === lit) return;
+    const changed = lastKind !== kind || reportedTaken !== taken || lampLit !== lit;
+    if (changed || refresh) touch?.(last);
+    if (!changed) return;
     lastKind = kind;
     reportedTaken = taken;
     lampLit = lit;
     const disturbed = taken ? pickupText(taken, self.evidence) : '';
-    prompt.classList.toggle('lamp-actions', kind === 'lamp');
+    if (!game.touch) prompt.classList.toggle('lamp-actions', kind === 'lamp');
     if (kind === 'searched') {
       if (searchState === 'looking') {
         searchState = 'searched';
@@ -103,8 +106,8 @@ export function hud(game: Game) {
       prompt.textContent = disturbed;
       return;
     }
-    if (!kind) {
-      prompt.replaceChildren();
+    if (!kind || game.touch) {
+      prompt.textContent = disturbed;
       return;
     }
     const key = el('kbd', '', keyName(keys.interact));
@@ -135,24 +138,25 @@ export function hud(game: Game) {
       keys = game.settings.keys;
       lastPhase = view.phase;
       phase.replaceChildren(icon(view.phase), `${moot ? 'Moot' : view.phase === 'day' ? 'Day' : 'Night'} ${day}`);
-      commands.textContent = `${keyName(keys.chat)} Chat · ${keyName(keys.role)} Side · ${keyName(keys.menu)} Menu`;
+      if (!game.touch) commands.textContent = `${keyName(keys.chat)} Chat · ${keyName(keys.role)} Side · ${keyName(keys.menu)} Menu`;
       lastKind = '';
       lastHeading = '';
       site.hidden = view.phase === 'night' && !wisp;
       compass.hidden = site.hidden && self.side !== 'hollow';
       hint.classList.remove('fading');
       protection.hidden = view.phase !== 'night' || wisp || self.side === 'hollow';
-      bag.hidden = lamp.hidden = moot || wisp;
-      commands.hidden = open || (moot && !wisp);
+      bag.hidden = moot || wisp;
+      lamp.hidden = bag.hidden || game.touch;
+      commands.hidden = game.touch || open || (moot && !wisp);
       cross.hidden = open || (moot && !wisp);
       prompt.hidden = open;
     }
     const sec = Math.ceil(remaining!);
     text(time, `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
-    text(wax, `Dawn wax · ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`);
+    text(wax, `${game.touch ? 'Wax' : 'Dawn wax'} · ${Math.min(view.wax, view.waxGoal)} / ${view.waxGoal}`);
     const crowd = view.gathering;
     text(gathering, crowd ? `In the moothouse · ${crowd.inside} of ${crowd.living}` : '');
-    text(closing, bellText(view.closing, crowd, self));
+    text(closing, game.touch && moot && view.closing ? `Closes in ${Math.ceil(view.closing.seconds)}s` : bellText(view.closing, crowd, self));
     text(mic, window.isSecureContext && game.settings.microphone ? 'Mic on' : 'Mic off');
     timeStack.classList.toggle('at-moot', vote);
     taskStack.hidden = moot && (!wisp || vote);
@@ -184,7 +188,8 @@ export function hud(game: Game) {
       }
       if (wisp) {
         if (last?.self.embers !== self.embers || last.self.breathsLeft !== self.breathsLeft || last.self.flickerUsed !== self.flickerUsed) lastKind = '';
-        text(compass, view.phase === 'night' ? `Wisp · ${self.breathsLeft} breath${self.breathsLeft === 1 ? '' : 's'} left tonight` : 'Wisp');
+        text(compass, view.phase !== 'night' ? 'Wisp' : game.touch ? `Wisp · Breaths ${self.breathsLeft}` :
+          `Wisp · ${self.breathsLeft} breath${self.breathsLeft === 1 ? '' : 's'} left tonight`);
         text(site, `Embers · ${self.embers} / ${EMBER_COST}`);
         text(hint, wispHint(view.phase, self));
       } else {
@@ -207,15 +212,17 @@ export function hud(game: Game) {
           text(hint, warning ? 'This lamp is failing… or a wisp is near.' : '');
         }
         const oil = Math.ceil(self.oil);
-        text(fuel, `${keyName(keys.lantern)} · Oil ${oil}s`);
-        if (gauge.value !== oil) gauge.value = oil;
+        if (!game.touch) {
+          text(fuel, `${keyName(keys.lantern)} · Oil ${oil}s`);
+          if (gauge.value !== oil) gauge.value = oil;
+        }
         text(residues, `Residue · ${self.residue[0]?.replace('-', ' ') ?? '—'} / ${self.residue[1]?.replace('-', ' ') ?? '—'}`);
         text(evidence, `Traces kept · ${self.evidence.length}`);
       }
     }
     looking = !open;
     last = view;
-    focus();
+    focus(true);
   }
   return {
     layer, caption, update, focus,

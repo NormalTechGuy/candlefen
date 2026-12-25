@@ -31,12 +31,27 @@ export type Focus =
 
 export type Unsubscribe = () => void;
 
+/** On-screen controls. Every call is ignored while the interface is open, and opening it releases them all. */
+export interface Pad {
+  /** Thumbstick, each axis -1 to 1. Near full tilt runs. Send 0, 0 on release. */
+  steer(forward: number, right: number): void;
+  /** Camera drag in CSS pixels, scaled by `sensitivity`. */
+  turn(dx: number, dy: number): void;
+  /** The same as holding, then letting go of, the bound key. */
+  press(action: 'interact' | 'lantern'): void;
+  release(action: 'interact' | 'lantern'): void;
+}
+
 /** The only way modules talk to each other or to the server. */
 export interface Game {
   readonly view: View | null;
   readonly focus: Focus;
   readonly settings: Readonly<Settings>;
-  readonly pointerLocked: boolean;
+  /** True while the player controls the camera: the pointer is locked or, on touch, the interface is closed. */
+  readonly captured: boolean;
+  /** A phone or tablet: on-screen controls and no pointer lock. Fixed for the life of the page. */
+  readonly touch: boolean;
+  readonly pad: Pad;
   send(msg: ClientMsg): void;
   onMessage(fn: (msg: ServerMsg) => void): Unsubscribe;
   onConnection(fn: (state: 'connecting' | 'open' | 'lost') => void): Unsubscribe;
@@ -44,8 +59,8 @@ export interface Game {
   onSettings(fn: (settings: Readonly<Settings>) => void): Unsubscribe;
   /** While true, movement and look input are ignored and the pointer is free. False does not recapture it. */
   setInterfaceOpen(open: boolean): void;
-  /** Resolves false when the browser refuses the pointer lock. */
-  capturePointer(): Promise<boolean>;
+  /** Hands the camera to the player. Resolves false when the browser refuses the pointer lock; always true on touch. */
+  capture(): Promise<boolean>;
 }
 
 /** Per-frame modules. `dt` is seconds since the last frame, already clamped. */
@@ -68,6 +83,6 @@ export type CreateUi = (game: Game, root: HTMLElement) => { dispose(): void };
 
 /** client/src/audio/index.ts: synthesised ambience, effects, music and proximity voice. */
 export type CreateAudio = (game: Game, camera: Camera) => FrameModule & {
-  /** Must be called from a user gesture. */
+  /** Call from every user gesture: does nothing while sound runs, and revives it after a phone call or a locked screen. */
   unlock(): Promise<void>;
 };

@@ -48,13 +48,18 @@ export function validateSettings(value: unknown, base: Settings = defaults): Set
 }
 
 const storageKey = 'candlefen.settings';
-export function loadSettings(): Settings {
+export function initialSettings(touch: boolean, saved: unknown): Settings {
+  return validateSettings(saved, touch ? { ...defaults, quality: 'low' } : defaults);
+}
+
+export function loadSettings(touch: boolean): Settings {
+  let saved: unknown = null;
   try {
-    return validateSettings(JSON.parse(localStorage.getItem(storageKey) ?? 'null'));
+    saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
   } catch {
     // Private browsing may block storage; malformed saved JSON is also non-fatal.
-    return validateSettings(null);
   }
+  return initialSettings(touch, saved);
 }
 
 export function saveSettings(settings: Settings): void {

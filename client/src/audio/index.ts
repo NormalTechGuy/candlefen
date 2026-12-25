@@ -93,22 +93,73 @@ class Mix {
   }
 }
 
+const running = Promise.resolve();
+
 export const createAudio: CreateAudio = (game, camera) => {
   let ctx: AudioContext | undefined;
   let mix: Mix | undefined;
   let voice: Voice | undefined;
   let village: Village | undefined;
   let connected = false;
+  let disposed = false;
+  let resuming: Promise<void> | undefined;
+  let activated = false;
+  let requested = game.settings.microphone;
+  let recording = false;
+  const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+  const originalType = session?.type;
+  function route(type: string) {
+    if (!session || session.type === type) return;
+    try { session.type = type; }
+    catch (error) {
+      // Some WebKit versions expose the API but do not allow a route override.
+      if (!(error instanceof DOMException || error instanceof TypeError)) throw error;
+    }
+  }
+
+  function resume() {
+    if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return running;
+    // Safari also reports 'interrupted'. Keep the current graph and hardware
+    // clock; the browser resamples it when the physical output rate changes.
+    // A touch-down can precede activation. WebKit may leave that promise
+    // pending rather than reject it; let the first activated tap supersede it.
+    const active = navigator.userActivation?.isActive === true;
+    if (!resuming || (active && !activated)) {
+      activated = active;
+      const done = () => { if (resuming === attempt) resuming = undefined; };
+      const attempt = ctx.resume().then(done, done);
+      resuming = attempt;
+    }
+    return resuming;
+  }
+
   const forward = new Vector3(), up = new Vector3();
   const visibility = () => mix?.audible(!!village && !document.hidden);
   document.addEventListener('visibilitychange', visibility);
-  const settings = (s: Readonly<Settings>) => {
-    mix?.volumes(s);
-    voice?.configure(!!village && s.microphone, !!village && s.voice > 0);
-    if (village && !voice && s.microphone) game.updateSettings({ microphone: false });
-  };
+  function settings(s: Readonly<Settings>) {
+    const enabledByTap = s.microphone && !requested;
+    requested = s.microphone;
+    // The title screen also has a mic switch. Request permission synchronously
+    // in its change handler, not later in a welcome or snapshot callback.
+    if (enabledByTap && !ctx) void unlock();
+    if (!mix) return;
+    const capture = s.microphone && (enabledByTap || recording || !!village);
+    if (capture && !recording) route('play-and-record');
+    voice?.configure(capture, !!village && s.voice > 0);
+    if (capture !== recording) {
+      recording = capture;
+      if (!capture) route('playback');
+      void resume();
+    }
+    mix.volumes(s);
+    if (capture && !voice) game.updateSettings({ microphone: false });
+  }
   function leave() {
     voice?.leave();
+    if (recording) {
+      recording = false;
+      route('playback');
+    }
     village?.dispose();
     village = undefined;
     visibility();
@@ -136,7 +187,7 @@ export const createAudio: CreateAudio = (game, camera) => {
         voice?.event(msg.event);
         village?.event(msg.event);
         break;
-      case 'welcome': leave(); break;
+      case 'welcome': if (village) leave(); break;
     }
   }
 
@@ -154,26 +205,46 @@ export const createAudio: CreateAudio = (game, camera) => {
   const offMessage = game.onMessage(fromGame);
   const offSettings = game.onSettings(fromGame);
   function dispose() {
+    if (disposed) return;
+    disposed = true;
     offMessage(); offSettings(); offConnection();
     document.removeEventListener('visibilitychange', visibility);
     leave();
-    if (ctx && ctx.state !== 'closed') void ctx.close();
+    if (ctx) {
+      ctx.onstatechange = null;
+      if (ctx.state !== 'closed') void ctx.close();
+      if (originalType !== undefined) route(originalType);
+    }
+  }
+
+  function unlock() {
+    if (disposed) return running;
+    if (!ctx) {
+      route('playback');
+      ctx = new AudioContext({ latencyHint: 'interactive' });
+      let wasRunning = ctx.state === 'running';
+      ctx.onstatechange = () => {
+        // A route change can pause the device asynchronously, after the mic
+        // tap has returned. Try once per interruption, then wait for a tap.
+        const playing = ctx?.state === 'running';
+        if (playing) resuming = undefined;
+        else if (wasRunning && !document.hidden) void resume();
+        wasRunning = playing;
+      };
+      mix = new Mix(ctx);
+      voice = createVoice(game, mix.voices);
+      if (connected && game.view) {
+        join();
+        voice?.update(game.view);
+        village?.accept(game.view);
+      }
+    }
+    voice?.unlock();
+    return resume();
   }
 
   return {
-    async unlock() {
-      if (!ctx) {
-        ctx = new AudioContext({ latencyHint: 'interactive' });
-        mix = new Mix(ctx);
-        voice = createVoice(game, mix.voices);
-        if (connected && game.view) {
-          join();
-          voice?.update(game.view);
-          village?.accept(game.view);
-        }
-      }
-      if (ctx.state === 'suspended') await ctx.resume();
-    },
+    unlock,
     update() {
       if (!ctx || !village) return;
       const ear = ctx.listener;

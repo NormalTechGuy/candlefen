@@ -94,7 +94,7 @@ export function chat(game: Game, open: () => void, close: () => void) {
           log.scrollTop = log.scrollHeight;
         }
       }
-      const caption = `${keyName(game.settings.keys.chat)} · ${next}`;
+      const caption = game.touch ? next : `${keyName(game.settings.keys.chat)} · ${next}`;
       if (key.textContent !== caption) key.textContent = caption;
       box.classList.toggle('social', lobby);
       box.classList.toggle('at-moot', voting);
@@ -119,6 +119,7 @@ export function chat(game: Game, open: () => void, close: () => void) {
       clearTimeout(timer);
       timer = window.setTimeout(clear, 7000);
     },
+    scrollToEnd() { log.scrollTop = log.scrollHeight; },
     dispose() { clearTimeout(timer); },
   };
 }

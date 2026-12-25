@@ -28,15 +28,23 @@ export interface Playback {
   dispose(): void;
 }
 
-function playTrack(output: AudioNode, track: MediaStreamTrack): Playback {
+function playTrack(output: AudioNode, track: MediaStreamTrack, paused: Set<() => void>): Playback {
   const ctx = output.context as AudioContext;
   const stream = new MediaStream([track]);
-  // Chromium needs an active media element to pull a remote WebRTC stream.
-  // The only audible path is through the game's voice bus.
+  // Keep Safari and Chromium pulling the remote stream. Only the Web Audio
+  // branch is audible; never unmute the element, even to recover playback.
   const element = new Audio();
   element.muted = true;
   element.srcObject = stream;
-  void element.play().catch(() => {});
+  const defer = () => {
+    if (element.srcObject === stream) paused.add(start);
+  };
+  function start() {
+    paused.delete(start);
+    void element.play().catch(defer);
+  }
+  element.onpause = defer;
+  start();
   const source = ctx.createMediaStreamSource(stream);
   const filter = ctx.createBiquadFilter();
   const volume = ctx.createGain();
@@ -80,6 +88,8 @@ function playTrack(output: AudioNode, track: MediaStreamTrack): Playback {
       volume.gain.setTargetAtTime(level, now, 0.025);
     },
     dispose() {
+      paused.delete(start);
+      element.onpause = null;
       element.pause();
       element.srcObject = null;
       source.disconnect(); filter.disconnect(); volume.disconnect(); panner.disconnect();
@@ -98,11 +108,14 @@ type Signal = { key: string; reply?: string } & (
 export interface Devices {
   capture(): Promise<MediaStream | null>;
   connect(): RTCPeerConnection;
-  play(track: MediaStreamTrack): Playback;
+  play(track: MediaStreamTrack, paused: Set<() => void>): Playback;
 }
 
 function stop(stream: MediaStream | undefined) {
-  if (stream) for (const track of stream.getTracks()) track.stop();
+  if (stream) for (const track of stream.getTracks()) {
+    track.onended = null;
+    track.stop();
+  }
 }
 
 // randomUUID is secure-context-only, but a listener may be on a LAN origin
@@ -129,7 +142,8 @@ class Link {
   private ignoring = false;
 
   constructor(private game: Pick<Game, 'send'>, private devices: Devices, private stream: MediaStream | undefined,
-    private view: View, private player: PlayerView, readonly direction: 'send' | 'receive' | 'both') {
+    private view: View, private player: PlayerView, readonly direction: 'send' | 'receive' | 'both',
+    private paused: Set<() => void>) {
     this.start();
   }
 
@@ -271,7 +285,7 @@ class Link {
       if (pc !== this.pc || this.direction === 'send' || track.kind !== 'audio' || this.received === track) return;
       this.received = track;
       this.playback?.dispose();
-      this.playback = this.devices.play(track);
+      this.playback = this.devices.play(track, this.paused);
       this.playback.position(this.view, this.player);
     };
     pc.onconnectionstatechange = () => {
@@ -299,6 +313,7 @@ class Link {
 
 export class Voice {
   private links = new Map<string, Link>();
+  private paused = new Set<() => void>();
   private stream?: MediaStream;
   private microphone = false;
   private listening = false;
@@ -307,6 +322,10 @@ export class Voice {
   private awaitingView = false;
 
   constructor(private game: Pick<Game, 'send' | 'updateSettings'>, private devices: Devices) {}
+
+  unlock() {
+    if (this.paused.size) for (const start of this.paused) start();
+  }
 
   configure(microphone: boolean, listening: boolean) {
     if (this.microphone === microphone && this.listening === listening) return;
@@ -327,7 +346,10 @@ export class Voice {
           if (!stream) return lost();
           if (generation !== this.generation) return stop(stream);
           this.stream = stream;
-          for (const track of stream.getAudioTracks()) track.onended = lost;
+          for (const track of stream.getAudioTracks()) {
+            if (track.readyState === 'ended') return lost();
+            track.onended = lost;
+          }
           if (this.view && !this.awaitingView) this.update(this.view);
         }, lost);
       }
@@ -380,7 +402,7 @@ export class Voice {
         link.position(view, p, stream);
       } else {
         link?.dispose();
-        this.links.set(p.id, new Link(this.game, this.devices, stream, view, p, direction));
+        this.links.set(p.id, new Link(this.game, this.devices, stream, view, p, direction, this.paused));
       }
     }
     for (const [id, link] of this.links) {
@@ -415,6 +437,6 @@ export function createVoice(game: Pick<Game, 'send' | 'updateSettings'>, output:
       return navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     },
     connect: () => new RTCPeerConnection({ iceServers }),
-    play: track => playTrack(output, track),
+    play: (track, paused) => playTrack(output, track, paused),
   });
 }
